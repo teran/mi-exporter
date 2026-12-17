@@ -9,15 +9,18 @@ a consistent, whole snapshot (X05).
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Protocol
 
 from mi_exporter.device import DeviceError, DeviceReading
 
 __all__ = ["Cache", "Poller", "PollerManager", "Snapshot"]
+
+logger = logging.getLogger(__name__)
 
 
 class Device(Protocol):
@@ -51,6 +54,11 @@ class Cache:
             return self._snapshot
 
 
+def _count_readings(reading: DeviceReading) -> int:
+    """Count how many properties in ``reading`` have a parsed (non-None) value."""
+    return sum(1 for f in fields(reading) if getattr(reading, f.name) is not None)
+
+
 class Poller:
     """Runs one device read per tick and publishes a :class:`Snapshot`."""
 
@@ -75,11 +83,20 @@ class Poller:
 
     def poll_once(self) -> Snapshot:
         """Perform exactly one poll attempt and publish the resulting snapshot."""
+        start = time.perf_counter()
         try:
             reading = self._device.read()
-        except DeviceError:
+        except DeviceError as exc:
+            logger.warning("device %s poll failed: %s", self._key, exc)
             snap = Snapshot(up=False, reading=None, timestamp=time.time())
         else:
+            duration = time.perf_counter() - start
+            logger.info(
+                "device %s poll succeeded in %.3fs (%d properties)",
+                self._key,
+                duration,
+                _count_readings(reading),
+            )
             snap = Snapshot(up=True, reading=reading, timestamp=time.time())
         self._cache.update(snap)
         return snap

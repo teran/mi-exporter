@@ -49,13 +49,29 @@ _GAUGE_ATTRS: list[tuple[str, str]] = [
     ("mi_exporter_use_time_hours", "use_time_hours"),
 ]
 
+# Value legend for the enum-like (non-continuous) device metrics (SPEC §9).
+# Values stay numeric; only the HELP text documents what they mean.
+_ENUM_LEGENDS: dict[str, str] = {
+    "mi_exporter_aqi_state": "air-quality level 0..5",
+    "mi_exporter_power": "power state 0=off, 1=on",
+    "mi_exporter_mode": "mode 0=Auto, 1=Silent, 2=Favorite, 3=Fan",
+    "mi_exporter_fault": "fault code, 0=none",
+}
 
-def _gauge_value(snap: Snapshot, attr: str) -> float:
+
+def _reading_value(snap: Snapshot, attr: str) -> float | None:
+    """Return ``attr`` as a float, or ``None`` when there is no data to report.
+
+    ``None`` (not ``0.0``) marks "no data" so the collector can omit the sample
+    for that device instead of publishing a misleading zero (a down device or
+    an absent property). ``mi_exporter_up`` is unaffected and still emits 0.0
+    for a down device — that is data about availability.
+    """
     if not snap.up or snap.reading is None:
-        return 0.0
+        return None
     value = getattr(snap.reading, attr, None)
     if value is None:
-        return 0.0
+        return None
     return float(value)
 
 
@@ -80,7 +96,11 @@ class DeviceCollector(Collector):
         gauges: dict[str, GaugeMetricFamily] = {
             name: GaugeMetricFamily(
                 name,
-                f"Device property {attr} (0.0 when unavailable).",
+                (
+                    f"Device property {attr} ({_ENUM_LEGENDS[name]})."
+                    if name in _ENUM_LEGENDS
+                    else f"Device property {attr} (omitted when unavailable)."
+                ),
                 labels=["device"],
             )
             for name, attr in _GAUGE_ATTRS
@@ -88,7 +108,9 @@ class DeviceCollector(Collector):
         for key, snap in self._manager.items():
             up.add_metric([key], 1.0 if snap.up else 0.0)
             for name, attr in _GAUGE_ATTRS:
-                gauges[name].add_metric([key], _gauge_value(snap, attr))
+                value = _reading_value(snap, attr)
+                if value is not None:
+                    gauges[name].add_metric([key], value)
         yield up
         yield from gauges.values()
 

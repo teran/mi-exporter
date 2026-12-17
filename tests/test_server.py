@@ -165,6 +165,32 @@ def sample_values(text: str) -> dict[tuple[str, str], float]:
     return out
 
 
+def has_sample(text: str, name: str, labels: dict[str, str] | None = None) -> bool:
+    """Return True when a sample for ``name`` (optionally by labels) exists."""
+    for ln in metric_lines(text):
+        mname, mlabels, _ = parse_sample(ln)
+        if mname == name and (labels is None or mlabels == labels):
+            return True
+    return False
+
+
+def _full_reading() -> DeviceReading:
+    """Return a reading with every SPEC §9 property present (non-None)."""
+    return DeviceReading(
+        temperature_celsius=20.0,
+        humidity_percent=40,
+        pm25_density_ugm3=10,
+        filter_life_percent=80,
+        filter_used_hours=100.0,
+        motor_speed_rpm=600,
+        aqi_state=2,
+        power=1,
+        mode=2,
+        fault=0,
+        use_time_hours=50,
+    )
+
+
 # --------------------------------------------------------------------------
 # DeviceCollector exposes the SPEC §9 surface (native exposition, device label)
 # --------------------------------------------------------------------------
@@ -223,27 +249,69 @@ class TestDeviceCollector:
         assert get_value(registry, "mi_exporter_up", labels={"device": "bedroom"}) == 0.0
 
     def test_metric_families_have_help_text(self, registry):
-        mgr = make_manager(("living", FakeDevice().succeed()))
+        mgr = make_manager(("living", FakeDevice().succeed(_full_reading())))
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
-        assert "# HELP mi_exporter_temperature_celsius" in text
+        assert (
+            "# HELP mi_exporter_temperature_celsius "
+            "Device property temperature_celsius (omitted when unavailable)."
+        ) in text
         assert "# TYPE mi_exporter_temperature_celsius gauge" in text
 
-    def test_none_metrics_render_as_zero(self, registry):
+    def test_none_metric_is_absent(self, registry):
         mgr = make_manager(
             ("living", FakeDevice().succeed(DeviceReading(temperature_celsius=22.0)))
         )
         register_metrics(mgr, registry=registry)
-        assert (
-            get_value(registry, "mi_exporter_pm25_density_ugm3", labels={"device": "living"}) == 0.0
+        text = generate_latest(registry).decode("utf-8")
+        vals = sample_values(text)
+        # A None property emits NO sample at all (not 0.0).
+        assert ("mi_exporter_pm25_density_ugm3", "living") not in vals
+        # A present property still renders.
+        assert vals[("mi_exporter_temperature_celsius", "living")] == 22.0
+
+    def test_up_device_omits_only_none_property(self, registry):
+        mgr = make_manager(
+            (
+                "living",
+                FakeDevice().succeed(DeviceReading(temperature_celsius=22.0, humidity_percent=40)),
+            )
         )
-        assert (
-            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "living"})
-            == 22.0
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        vals = sample_values(text)
+        # Present properties are kept...
+        assert vals[("mi_exporter_temperature_celsius", "living")] == 22.0
+        assert vals[("mi_exporter_humidity_percent", "living")] == 40.0
+        # ...None properties are omitted (not zeroed)...
+        assert ("mi_exporter_pm25_density_ugm3", "living") not in vals
+        assert ("mi_exporter_filter_life_percent", "living") not in vals
+        # ...and the availability signal is still emitted.
+        assert vals[("mi_exporter_up", "living")] == 1.0
+
+    def test_enum_metrics_have_legend_help(self, registry):
+        mgr = make_manager(
+            (
+                "living",
+                FakeDevice().succeed(
+                    DeviceReading(aqi_state=1, power=1, mode=2, fault=0, temperature_celsius=22.0)
+                ),
+            )
         )
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        assert (
+            "# HELP mi_exporter_mode Device property mode "
+            "(mode 0=Auto, 1=Silent, 2=Favorite, 3=Fan)."
+        ) in text
+        assert ("# HELP mi_exporter_power Device property power (power state 0=off, 1=on).") in text
+        assert "# HELP mi_exporter_aqi_state" in text
+        assert "# HELP mi_exporter_fault" in text
+        # Non-enum keeps the generic help (omitted-when-unavailable).
+        assert "# HELP mi_exporter_temperature_celsius" in text
 
     def test_every_gauge_carries_device_label(self, registry):
-        mgr = make_manager(("x", FakeDevice().succeed()))
+        mgr = make_manager(("x", FakeDevice().succeed(_full_reading())))
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
         labeled = {parse_sample(ln)[0] for ln in metric_lines(text)}
@@ -293,17 +361,15 @@ class TestMultiDevice:
             ("bedroom", FakeDevice().fail()),
         )
         register_metrics(mgr, registry=registry)
-        assert get_value(registry, "mi_exporter_up", labels={"device": "living"}) == 1.0
-        assert get_value(registry, "mi_exporter_up", labels={"device": "bedroom"}) == 0.0
-        # Failing device's gauges render 0.0; healthy device unaffected.
-        assert (
-            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "living"})
-            == 22.0
-        )
-        assert (
-            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "bedroom"})
-            == 0.0
-        )
+        text = generate_latest(registry).decode("utf-8")
+        vals = sample_values(text)
+        # Healthy device: full data.
+        assert vals[("mi_exporter_up", "living")] == 1.0
+        assert vals[("mi_exporter_temperature_celsius", "living")] == 22.0
+        # Failing device emits ONLY its availability signal as 0.0...
+        assert vals[("mi_exporter_up", "bedroom")] == 0.0
+        # ...and NO property gauges at all (omitted, not zeroed).
+        assert ("mi_exporter_temperature_celsius", "bedroom") not in vals
 
 
 # --------------------------------------------------------------------------

@@ -14,6 +14,7 @@ The miIO device is a fake (T03) — no network, no real device.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 
@@ -26,7 +27,8 @@ from mi_exporter.poller import Cache, Poller, PollerManager, Snapshot
 class FakeDevice:
     """Records every read; can be configured to succeed or fail."""
 
-    def __init__(self):
+    def __init__(self, token: str = "0" * 32):
+        self.token = token
         self.read_calls = 0
         self._reading = DeviceReading(temperature_celsius=20.0)
         self._error: Exception | None = None
@@ -254,3 +256,39 @@ class TestPollerManager:
         # Backward compatibility: key defaults to "" when not supplied.
         p = Poller(device=FakeDevice(), interval_s=1.0)
         assert p.key == ""
+
+
+# --------------------------------------------------------------------------
+# Poll logging (L08: per-poll info; failures logged, no silent retry X03;
+# SEC02: never log the device token)
+# --------------------------------------------------------------------------
+class TestPollLogging:
+    def test_success_logs_info_with_key(self, caplog):
+        device = FakeDevice().succeed()
+        poller = Poller(device=device, interval_s=1.0, key="living")
+        with caplog.at_level(logging.INFO, logger="mi_exporter.poller"):
+            snap = poller.poll_once()
+        assert snap.up is True
+        assert any(r.levelno == logging.INFO and "living" in r.getMessage() for r in caplog.records)
+
+    def test_failure_logs_warning_with_key_and_cause(self, caplog):
+        device = FakeDevice().fail()
+        poller = Poller(device=device, interval_s=1.0, key="bedroom")
+        with caplog.at_level(logging.WARNING, logger="mi_exporter.poller"):
+            snap = poller.poll_once()
+        assert snap.up is False  # poll_once never raises
+        warns = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warns, "no warning logged on device failure"
+        msg = warns[0].getMessage()
+        assert "bedroom" in msg  # device key
+        assert "offline" in msg  # the cause
+
+    def test_logs_never_contain_device_token(self, caplog):
+        token = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        device = FakeDevice(token=token).fail()
+        poller = Poller(device=device, interval_s=1.0, key="bedroom")
+        with caplog.at_level(logging.DEBUG, logger="mi_exporter.poller"):
+            poller.poll_once()
+        joined = "\n".join(r.getMessage() for r in caplog.records)
+        assert token not in joined  # SEC02
+        assert "bedroom" in joined

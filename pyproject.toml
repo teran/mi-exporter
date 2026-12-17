@@ -78,7 +78,7 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "A", "D", "SIM", "S", "RUF"]
 ignore = ["D101", "D102", "D105", "D107", "D203", "D213"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "S104", "S106", "S310", "S113", "S603"]
+"tests/*" = ["S101", "S104", "S105", "S106", "S310", "S113", "S603"]
 
 [tool.mutmut]
 paths_to_mutate = "src/mi_exporter"
