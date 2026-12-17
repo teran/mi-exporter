@@ -25,6 +25,7 @@ these may crash ``read()`` (S17) or trigger any unsafe deserialization (S25).
 from __future__ import annotations
 
 import math
+from dataclasses import fields
 from typing import Any
 
 import pytest
@@ -33,12 +34,16 @@ from hypothesis import strategies as st
 
 from mi_exporter import device as device_module
 from mi_exporter.device import (
+    AIR_PURIFIER_PROPERTY_MAP,
+    EMPTY_MODEL_SPEC,
     PROPERTY_MAP,
     DeviceError,
     DeviceReading,
     MiDevice,
+    all_metric_names,
     coerce_float,
     coerce_int,
+    get_model_spec,
 )
 
 # Sanity: every SPEC §9 metric is represented in the property map.
@@ -326,3 +331,56 @@ class TestCoercers:
     @pytest.mark.parametrize("bad", [None, "x", 1.5, math.nan, math.inf, object()])
     def test_coerce_int_garbage_is_none(self, bad):
         assert coerce_int(bad) is None
+
+
+# --------------------------------------------------------------------------
+# Model-driven property maps (SPEC §9)
+# --------------------------------------------------------------------------
+class TestModelRegistry:
+    def test_get_model_spec_unknown_returns_empty(self):
+        assert get_model_spec("chihuahua.petfeeder.v1") is EMPTY_MODEL_SPEC
+        assert get_model_spec("chihuahua.petfeeder.v1").property_map == ()
+
+    def test_get_model_spec_mb3_returns_air_purifier_map(self):
+        spec = get_model_spec("zhimi.airpurifier.mb3")
+        assert spec.property_map == AIR_PURIFIER_PROPERTY_MAP
+
+    def test_get_model_spec_other_air_purifiers_share_map(self):
+        for model in ("zhimi.airpurifier.mb3a", "zhimi.airpurifier.va1", "zhimi.airpurifier.vb2"):
+            assert get_model_spec(model).property_map == AIR_PURIFIER_PROPERTY_MAP
+
+    def test_all_metric_names_is_sorted_union_of_mb3(self):
+        names = all_metric_names()
+        assert set(names) == EXPECTED_METRICS
+        assert names == tuple(sorted(EXPECTED_METRICS))
+
+    def test_model_spec_is_immutable(self):
+        spec = get_model_spec("zhimi.airpurifier.mb3")
+        with pytest.raises(AttributeError):
+            spec.property_map = ()  # type: ignore[misc]
+
+
+# --------------------------------------------------------------------------
+# Unmapped model: availability-only, no I/O (SPEC §9)
+# --------------------------------------------------------------------------
+class TestReadUnmappedModel:
+    def test_unmapped_model_read_performs_no_io(self, fake_airpurifier):
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model="chihuahua.petfeeder.v1")
+        reading = dev.read()
+        assert isinstance(reading, DeviceReading)
+        # No network I/O for an unmapped model.
+        assert fake_airpurifier["instance"].get_properties_calls == 0
+
+    def test_unmapped_model_reading_all_fields_none(self, fake_airpurifier):
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model="unknown.model.zz9")
+        reading = dev.read()
+        for f in fields(DeviceReading):
+            assert getattr(reading, f.name) is None
+
+    def test_mapped_sibling_model_still_reads_air_purifier_map(self, fake_airpurifier):
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model="zhimi.airpurifier.mb3a")
+        fake_airpurifier["instance"].set_values(make_valid_values())
+        reading = dev.read()
+        assert fake_airpurifier["instance"].get_properties_calls == 1
+        assert reading.temperature_celsius == 23.5
+        assert reading.power == 1

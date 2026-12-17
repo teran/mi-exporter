@@ -239,6 +239,19 @@ class TestDeviceSpecValidation:
         )
         assert cfg.devices[0].token == "A" * 32
 
+    def test_unknown_model_string_accepted(self):
+        # Unknown models are NOT fail-fast: model is a plain non-empty string
+        # that the device layer maps to an empty spec at runtime (device/config
+        # are independent per .importlinter).
+        cfg = load_config(
+            base_env(
+                XIAOMI_DEVICES=devices_json(
+                    {"ip": VALID_IP, "token": VALID_TOKEN, "model": "chihuahua.petfeeder.v1"}
+                )
+            )
+        )
+        assert cfg.devices[0].model == "chihuahua.petfeeder.v1"
+
 
 # --------------------------------------------------------------------------
 # Legacy fallback + both-set error

@@ -22,7 +22,7 @@ from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.registry import REGISTRY, Collector, CollectorRegistry
 
 from mi_exporter.config import Config, load_config
-from mi_exporter.device import MiDevice
+from mi_exporter.device import MiDevice, all_metric_names
 from mi_exporter.poller import Poller, PollerManager, Snapshot
 
 __all__ = [
@@ -35,19 +35,7 @@ __all__ = [
     "register_metrics",
 ]
 
-_GAUGE_ATTRS: list[tuple[str, str]] = [
-    ("mi_exporter_temperature_celsius", "temperature_celsius"),
-    ("mi_exporter_humidity_percent", "humidity_percent"),
-    ("mi_exporter_pm25_density_ugm3", "pm25_density_ugm3"),
-    ("mi_exporter_filter_life_percent", "filter_life_percent"),
-    ("mi_exporter_filter_used_hours", "filter_used_hours"),
-    ("mi_exporter_motor_speed_rpm", "motor_speed_rpm"),
-    ("mi_exporter_aqi_state", "aqi_state"),
-    ("mi_exporter_power", "power"),
-    ("mi_exporter_mode", "mode"),
-    ("mi_exporter_fault", "fault"),
-    ("mi_exporter_use_time_hours", "use_time_hours"),
-]
+_GAUGE_ATTRS: list[tuple[str, str]] = [(f"mi_exporter_{name}", name) for name in all_metric_names()]
 
 # Value legend for the enum-like (non-continuous) device metrics (SPEC §9).
 # Values stay numeric; only the HELP text documents what they mean.

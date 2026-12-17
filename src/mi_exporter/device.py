@@ -14,22 +14,28 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from miio import AirPurifierMiot
 from miio.exceptions import DeviceException
 
 __all__ = [
+    "AIR_PURIFIER_PROPERTY_MAP",
+    "EMPTY_MODEL_SPEC",
+    "MODEL_REGISTRY",
     "PROPERTY_MAP",
     "DeviceError",
     "DeviceReading",
     "MiDevice",
+    "ModelSpec",
+    "all_metric_names",
     "coerce_float",
     "coerce_int",
+    "get_model_spec",
 ]
 
 # (metric, siid, piid) — the SPEC §9 property table for zhimi.airpurifier.mb3.
-PROPERTY_MAP: list[tuple[str, int, int]] = [
+AIR_PURIFIER_PROPERTY_MAP: tuple[tuple[str, int, int], ...] = (
     ("temperature_celsius", 3, 8),
     ("humidity_percent", 3, 7),
     ("pm25_density_ugm3", 3, 6),
@@ -41,7 +47,49 @@ PROPERTY_MAP: list[tuple[str, int, int]] = [
     ("mode", 2, 5),
     ("fault", 2, 1),
     ("use_time_hours", 12, 1),
-]
+)
+
+# Backward-compatible alias: the baseline mb3 surface is exactly the air
+# purifier property map (SPEC §9). New code should use the model registry.
+PROPERTY_MAP: list[tuple[str, int, int]] = list(AIR_PURIFIER_PROPERTY_MAP)
+
+
+class ModelSpec(NamedTuple):
+    """The MIoT property map a single device model exposes (SPEC §9)."""
+
+    property_map: tuple[tuple[str, int, int], ...]
+
+
+# Air-purifier family: every listed model exposes the same MIoT surface.
+_AIR_PURIFIER_MODELS: tuple[str, ...] = (
+    "zhimi.airpurifier.mb3",
+    "zhimi.airpurifier.mb3a",
+    "zhimi.airpurifier.va1",
+    "zhimi.airpurifier.vb2",
+)
+
+MODEL_REGISTRY: dict[str, ModelSpec] = {
+    model: ModelSpec(property_map=AIR_PURIFIER_PROPERTY_MAP) for model in _AIR_PURIFIER_MODELS
+}
+
+# An unknown model is unmapped: it exposes availability only (no property
+# gauges) and performs no MIoT reads (see MiDevice.read).
+EMPTY_MODEL_SPEC: ModelSpec = ModelSpec(property_map=())
+
+
+def get_model_spec(model: str) -> ModelSpec:
+    """Return the :class:`ModelSpec` for ``model``, else :data:`EMPTY_MODEL_SPEC`."""
+    return MODEL_REGISTRY.get(model, EMPTY_MODEL_SPEC)
+
+
+def all_metric_names() -> tuple[str, ...]:
+    """Return the sorted union of metric names across every registered model."""
+    names: set[str] = set()
+    for spec in MODEL_REGISTRY.values():
+        for metric, _, _ in spec.property_map:
+            names.add(metric)
+    return tuple(sorted(names))
+
 
 _FLOAT_METRICS = {
     "temperature_celsius",
@@ -121,15 +169,20 @@ class MiDevice:
         self, ip: str, token: str, model: str = "zhimi.airpurifier.mb3", timeout_s: float = 5.0
     ) -> None:
         self._client = AirPurifierMiot(ip, token, timeout=timeout_s, model=model)
+        self._spec = get_model_spec(model)
 
     def read(self) -> DeviceReading:
-        """Read all :data:`PROPERTY_MAP` properties and parse them defensively.
+        """Read the model's MIoT properties and parse them defensively.
 
         Raises :class:`DeviceError` if the underlying transport fails. A
         hostile or malformed response never raises — bad fields become
-        ``None`` (S17/S25).
+        ``None`` (S17/S25). An unmapped model (empty property map) returns an
+        all-``None`` :class:`DeviceReading` and performs NO network I/O.
         """
-        props = [{"siid": siid, "piid": piid} for _, siid, piid in PROPERTY_MAP]
+        if not self._spec.property_map:
+            # Unmapped model: availability-only, no property gauges, no I/O.
+            return DeviceReading()
+        props = [{"siid": siid, "piid": piid} for _, siid, piid in self._spec.property_map]
         try:
             raw = self._client.get_properties(props, property_getter="get_properties")
         except (DeviceException, OSError) as exc:
@@ -145,7 +198,7 @@ class MiDevice:
                         values[(siid, piid)] = item.get("value")
 
         kwargs: dict[str, Any] = {}
-        for metric, siid, piid in PROPERTY_MAP:
+        for metric, siid, piid in self._spec.property_map:
             value = values.get((siid, piid))
             if metric == "humidity_percent":
                 parsed = coerce_float(value)

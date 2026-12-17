@@ -27,7 +27,7 @@ from urllib.request import urlopen
 import pytest
 from prometheus_client import CollectorRegistry, generate_latest
 
-from mi_exporter.device import DeviceError, DeviceReading
+from mi_exporter.device import DeviceError, DeviceReading, MiDevice
 from mi_exporter.poller import Poller, PollerManager
 from mi_exporter.server import (
     DeviceCollector,
@@ -320,6 +320,31 @@ class TestDeviceCollector:
             assert '{device="x"}' in ln, f"missing device label on: {ln}"
         assert labeled >= SPEC_METRICS
 
+    def test_unmapped_model_exposes_only_up(self, registry):
+        # An unmapped device produces an empty reading (all None); the collector
+        # must expose availability only — no property gauge samples.
+        mgr = make_manager(("feeder", FakeDevice().succeed(DeviceReading())))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        vals = sample_values(text)
+        assert vals[("mi_exporter_up", "feeder")] == 1.0
+        for name in SPEC_METRICS - {"mi_exporter_up"}:
+            assert (name, "feeder") not in vals, f"unexpected property sample {name}"
+
+    def test_mb3_device_still_exposes_all_gauges(self, registry):
+        mgr = make_manager(("purifier", FakeDevice().succeed(_full_reading())))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        names = {parse_sample(ln)[0] for ln in metric_lines(text)}
+        assert names >= SPEC_METRICS
+
+    def test_gauge_attrs_derived_from_all_metric_names(self):
+        from mi_exporter.device import all_metric_names
+        from mi_exporter.server import _GAUGE_ATTRS
+
+        assert {attr for _, attr in _GAUGE_ATTRS} == set(all_metric_names())
+        assert len(_GAUGE_ATTRS) == 11
+
 
 # --------------------------------------------------------------------------
 # Multi-device
@@ -492,3 +517,23 @@ class TestRegistration:
         mgr = make_manager(("a", FakeDevice().succeed()))
         collector = register_metrics(mgr, registry=registry)
         assert isinstance(collector, DeviceCollector)
+
+
+# --------------------------------------------------------------------------
+# Unmapped model end-to-end: MiDevice -> Poller -> exposition (SPEC §9)
+# --------------------------------------------------------------------------
+class TestUnmappedModelEndToEnd:
+    def test_unmapped_model_exposes_only_up_through_full_path(self, registry, monkeypatch):
+        import mi_exporter.device as device_module
+
+        # miio is the network boundary; stub it so construction is hermetic.
+        monkeypatch.setattr(device_module, "AirPurifierMiot", lambda *a, **k: object())
+
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model="chihuahua.petfeeder.v1")
+        mgr = make_manager(("feeder", dev))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        vals = sample_values(text)
+        assert vals[("mi_exporter_up", "feeder")] == 1.0
+        for name in SPEC_METRICS - {"mi_exporter_up"}:
+            assert (name, "feeder") not in vals
