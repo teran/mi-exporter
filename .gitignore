@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+
+# Tooling caches
+.coverage
+cover.out
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.mutmut-cache/
+.importlinter_cache/
+htmlcov/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

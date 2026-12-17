@@ -1,0 +1,158 @@
+"""Device access: a defensive wrapper around ``python-miio`` (SPEC §5/§9).
+
+This module wraps ``miio.airpurifier.AirPurifier`` (baseline model
+``zhimi.airpurifier.mb3``) and reads the MIoT properties listed in
+:data:`PROPERTY_MAP`. Construction performs **no network I/O** (A02); only
+:meth:`MiDevice.read` talks to the device.
+
+Device responses are treated as **untrusted** (S17/S25): every value is parsed
+defensively with :func:`coerce_float` / :func:`coerce_int`, hostile values
+become ``None`` instead of crashing, and humidity is clamped to ``[0, 100]``.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+from miio.airpurifier import AirPurifier
+from miio.exceptions import DeviceException
+
+__all__ = [
+    "PROPERTY_MAP",
+    "DeviceError",
+    "DeviceReading",
+    "MiDevice",
+    "coerce_float",
+    "coerce_int",
+]
+
+# (metric, siid, piid) — the SPEC §9 property table for zhimi.airpurifier.mb3.
+PROPERTY_MAP: list[tuple[str, int, int]] = [
+    ("temperature_celsius", 3, 8),
+    ("humidity_percent", 3, 7),
+    ("pm25_density_ugm3", 3, 6),
+    ("filter_life_percent", 4, 3),
+    ("filter_used_hours", 4, 5),
+    ("motor_speed_rpm", 10, 8),
+    ("aqi_state", 13, 8),
+    ("power", 2, 2),
+    ("mode", 2, 5),
+    ("fault", 2, 1),
+    ("use_time_hours", 12, 1),
+]
+
+_FLOAT_METRICS = {
+    "temperature_celsius",
+    "pm25_density_ugm3",
+    "filter_life_percent",
+    "filter_used_hours",
+    "motor_speed_rpm",
+    "use_time_hours",
+}
+
+
+class DeviceError(Exception):
+    """Raised when reading the device transport / properties fails."""
+
+
+@dataclass(frozen=True)
+class DeviceReading:
+    """One parsed set of device readings (one field per SPEC §9 metric)."""
+
+    temperature_celsius: float | None = None
+    humidity_percent: float | None = None
+    pm25_density_ugm3: float | None = None
+    filter_life_percent: float | None = None
+    filter_used_hours: float | None = None
+    motor_speed_rpm: float | None = None
+    aqi_state: int | None = None
+    power: int | None = None
+    mode: int | None = None
+    fault: int | None = None
+    use_time_hours: float | None = None
+
+
+def coerce_float(value: Any) -> float | None:
+    """Defensively convert ``value`` to a finite ``float``, else ``None``."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            result = float(value)
+        except (ValueError, OverflowError):
+            return None
+        return result if math.isfinite(result) else None
+    if isinstance(value, str):
+        try:
+            result = float(value)
+        except (ValueError, OverflowError):
+            return None
+        return result if math.isfinite(result) else None
+    return None
+
+
+def coerce_int(value: Any) -> int | None:
+    """Defensively convert ``value`` to an integer, else ``None``."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        return None
+    if isinstance(value, str):
+        try:
+            result = float(value)
+        except (ValueError, OverflowError):
+            return None
+        if not math.isfinite(result) or not result.is_integer():
+            return None
+        return int(result)
+    return None
+
+
+class MiDevice:
+    """Thin, I/O-free-at-construction wrapper around an ``AirPurifier`` client."""
+
+    def __init__(self, ip: str, token: str, timeout_s: float = 5.0) -> None:
+        self._client = AirPurifier(ip, token, timeout=timeout_s)
+
+    def read(self) -> DeviceReading:
+        """Read all :data:`PROPERTY_MAP` properties and parse them defensively.
+
+        Raises :class:`DeviceError` if the underlying transport fails. A
+        hostile or malformed response never raises — bad fields become
+        ``None`` (S17/S25).
+        """
+        props = [{"siid": siid, "piid": piid} for _, siid, piid in PROPERTY_MAP]
+        try:
+            raw = self._client.get_properties(props)
+        except (DeviceException, OSError) as exc:
+            raise DeviceError(f"failed to read device properties: {exc}") from exc
+
+        values: dict[tuple[int, int], Any] = {}
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    siid = item.get("siid")
+                    piid = item.get("piid")
+                    if siid is not None and piid is not None:
+                        values[(siid, piid)] = item.get("value")
+
+        kwargs: dict[str, Any] = {}
+        for metric, siid, piid in PROPERTY_MAP:
+            value = values.get((siid, piid))
+            if metric == "humidity_percent":
+                parsed = coerce_float(value)
+                kwargs[metric] = (
+                    parsed if parsed is not None and 0 <= parsed <= 100 else None
+                )
+            elif metric in _FLOAT_METRICS:
+                kwargs[metric] = coerce_float(value)
+            else:
+                kwargs[metric] = coerce_int(value)
+
+        return DeviceReading(**kwargs)

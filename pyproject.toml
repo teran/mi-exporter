@@ -1,0 +1,85 @@
+[project]
+name = "mi-exporter"
+version = "0.1.0"
+description = "Prometheus exporter for Xiaomi Mi devices over LAN miIO"
+readme = "README.md"
+requires-python = ">=3.13"
+license = { text = "Apache-2.0" }
+authors = [{ name = "mi-exporter maintainers" }]
+keywords = ["prometheus", "miio", "xiaomi", "exporter", "metrics"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Topic :: System :: Monitoring",
+]
+dependencies = [
+    "prometheus-client==0.27.0",
+    "python-miio==0.5.12",
+]
+
+[project.scripts]
+mi-exporter = "mi_exporter.server:main"
+
+[dependency-groups]
+dev = [
+    "bandit==1.9.4",
+    "hypothesis==6.177.0",
+    "import-linter==2.17",
+    "mutmut==3.10.0",
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "pytest-xdist==3.9.0",
+    "ruff==0.17.7",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mi_exporter"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["mi_exporter"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 95
+skip_covered = true
+
+[tool.mypy]
+python_version = "3.14"
+files = ["src"]
+disallow_untyped_defs = true
+no_implicit_optional = true
+check_untyped_defs = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["miio.*"]
+ignore_missing_imports = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "A", "D", "SIM", "S", "RUF"]
+ignore = ["D101", "D102", "D105", "D107", "D203", "D213"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S310", "S113", "S603"]
+
+[tool.mutmut]
+paths_to_mutate = "src/mi_exporter"
+runner = "python -m pytest -x -q"

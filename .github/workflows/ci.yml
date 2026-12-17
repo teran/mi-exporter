@@ -1,0 +1,149 @@
+# =============================================================================
+# mi-exporter — GitHub Actions CI (R06/R09). Provider-agnostic canonical
+# pipeline bound to the make interface (R07):
+#   lint → test → mutation → build → release
+#
+# Event mapping: PR/MR -> lint, test, mutation, build; master / v* tag -> +
+# release (image publish to Harbor). e2e is omitted (N31 — none exist).
+#
+# Portability (R08/N54): the registry and credentials are GitHub Actions
+# variables/secrets, NEVER literals. No hardcoded secrets/hostnames in this file.
+# =============================================================================
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  APP_CLASS: server
+  PYTHON_VERSION: "3.14"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ===================== Stage 1 · Linters =====================
+  # Language linters via the build-system interface: `make lint` (C03PY–C07PY).
+  lint:
+    name: lint (make lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/setup
+      - run: make lint
+
+  # Conditional linter — markdownlint (docs), applied when .md files exist.
+  markdownlint:
+    name: markdownlint (docs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          if find . -name '*.md' -type f | grep -q .; then
+            npx --yes markdownlint-cli2 "**/*.md"
+          fi
+
+  # Conditional linter — hadolint (Dockerfile, C08), when a Dockerfile exists.
+  hadolint:
+    name: hadolint (Dockerfile)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: error
+
+  # Conditional linter — checkmake (Makefile, R10), when a Makefile exists.
+  checkmake:
+    name: checkmake (Makefile)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: checkmake action
+        uses: Uno-Takashi/checkmake-action@main
+        with:
+          makefile: Makefile
+
+  # Dedicated hard-gate job — secret scan (C03). NOT part of the interface (R07/N31).
+  gitleaks:
+    name: gitleaks (secret scan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v2
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+
+  # ===================== Stage 2 · Tests =======================
+  test:
+    name: "tests (make test: coverage >= 95%)"
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/setup
+      - run: make test
+
+  # ===================== Stage 3 · Mutation (hard gate) ===================
+  mutation:
+    name: mutation (make mutation)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/setup
+      - run: make mutation
+
+  # ===================== Stage 4 · Build ================================
+  build:
+    name: build (make build -> dist/)
+    needs: mutation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/setup
+      - run: make build
+      - uses: actions/upload-artifact@v4
+        with: { name: dist, path: dist/, if-no-files-found: error }
+
+  # ===================== Stage 5 · Release (image publish) ================
+  release:
+    name: release (image publish)
+    needs: build
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: ./.github/actions/setup
+
+      - name: image tags (R03/R04)
+        id: meta
+        shell: bash
+        run: |
+          TS=$(date -u +%Y%m%d%H%M%S); C=${GITHUB_SHA::7}; TAGS=()
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            TAG=${GITHUB_REF_NAME#v}
+            TAGS+=("${TAG}" "${TAG}-${TS}" "${TAG}-${C}" "${TAG}-${C}-${TS}")
+          else
+            TAGS+=("master-${C}" "master-${TS}" "master-${C}-${TS}")
+          fi
+          IFS=,; echo "tags=${TAGS[*]}" >> "$GITHUB_OUTPUT"
+
+      - name: login Harbor registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.IMAGE_REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: build & push image (make container-image push=true)
+        env:
+          IMAGE: ${{ format('{0}/{1}', vars.IMAGE_REGISTRY, vars.IMAGE_REPO) }}
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          PUSH: "true"
+        run: make container-image

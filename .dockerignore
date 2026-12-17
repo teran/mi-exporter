@@ -1,0 +1,25 @@
+.git
+.gitignore
+.github
+.venv
+__pycache__
+*.pyc
+*.egg-info
+dist
+build
+.coverage
+cover.out
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.mutmut-cache
+.importlinter_cache
+htmlcov
+# README.md is required by the build backend: pyproject.toml declares
+# `readme = "README.md"`, so it must remain in the build context for hatchling.
+# Exclude the other markdown docs but keep README.md.
+*.md
+!README.md
+LICENSE
+Makefile
+.python-version

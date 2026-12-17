@@ -1,0 +1,19 @@
+[importlinter]
+root_packages =
+    mi_exporter
+
+[importlinter:contract:independent-device-config]
+name = device and config are independent
+type = independent
+modules =
+    mi_exporter.device
+    mi_exporter.config
+
+[importlinter:contract:layered-architecture]
+name = Layered architecture (server > poller > device/config)
+type = layers
+layers =
+    server
+    poller
+    device
+    config

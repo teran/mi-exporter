@@ -1,0 +1,16 @@
+name: setup
+description: Checkout, install uv + pinned Python, sync deps, expose venv bin
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+    - uses: astral-sh/setup-uv@v5
+      with:
+        python-version: "3.14"
+        enable-cache: true
+    - name: Install project + dev deps (uv sync)
+      run: uv sync
+      shell: bash
+    - name: Expose venv bin on PATH
+      run: echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      shell: bash
