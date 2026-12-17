@@ -31,13 +31,13 @@ class FakeDevice:
         self._reading = DeviceReading(temperature_celsius=20.0)
         self._error: Exception | None = None
 
-    def succeed(self, reading: DeviceReading | None = None) -> "FakeDevice":
+    def succeed(self, reading: DeviceReading | None = None) -> FakeDevice:
         self._error = None
         if reading is not None:
             self._reading = reading
         return self
 
-    def fail(self, error: Exception | None = None) -> "FakeDevice":
+    def fail(self, error: Exception | None = None) -> FakeDevice:
         self._error = error if error is not None else DeviceError("offline")
         return self
 
@@ -133,8 +133,10 @@ class TestNoIoAtConstruction:
 # --------------------------------------------------------------------------
 class TestConcurrency:
     def test_snapshot_is_immutable(self):
+        from dataclasses import FrozenInstanceError
+
         snap = Snapshot(up=True, reading=DeviceReading(temperature_celsius=1.0))
-        with pytest.raises(Exception):
+        with pytest.raises(FrozenInstanceError):
             snap.up = False  # type: ignore[misc]
 
     def test_concurrent_writer_and_reader_do_not_tear(self):

@@ -36,11 +36,11 @@ class FakeDevice:
         self._reading = DeviceReading(temperature_celsius=21.0)
         self._error: DeviceError | None = None
 
-    def succeed(self) -> "FakeDevice":
+    def succeed(self) -> FakeDevice:
         self._error = None
         return self
 
-    def fail(self) -> "FakeDevice":
+    def fail(self) -> FakeDevice:
         self._error = DeviceError("offline")
         return self
 
@@ -174,11 +174,11 @@ class TestMain:
         )
 
         monkeypatch.setattr(server_module, "load_config", lambda: cfg)
+        monkeypatch.setattr(server_module, "MiDevice", lambda ip, token, timeout_s: FakeDevice())
         monkeypatch.setattr(
-            server_module, "MiDevice", lambda ip, token, timeout_s: FakeDevice()
-        )
-        monkeypatch.setattr(
-            server_module, "register_metrics", lambda poller, registry=None: calls.append("register")
+            server_module,
+            "register_metrics",
+            lambda poller, registry=None: calls.append("register"),
         )
         monkeypatch.setattr(
             server_module,
@@ -230,24 +230,24 @@ class TestPollerLifecycle:
 # Defensive MiDevice.read branches (S17/S25)
 # --------------------------------------------------------------------------
 def _make_device(monkeypatch, values):
-    """Patch ``device_module.AirPurifier`` and return (device, holder)."""
+    """Patch ``device_module.AirPurifierMiot`` and return (device, holder)."""
     import mi_exporter.device as device_module
 
     holder: dict = {}
 
     class Fake:
-        def __init__(self, ip, token, timeout):
+        def __init__(self, ip, token, timeout, **kwargs):
             self._values = values
 
-        def get_properties(self, props):
+        def get_properties(self, props, **kwargs):
             return self._values
 
-    def factory(ip, token, timeout=5.0):
-        inst = Fake(ip, token, timeout)
+    def factory(ip, token, timeout=5.0, **kwargs):
+        inst = Fake(ip, token, timeout, **kwargs)
         holder["instance"] = inst
         return inst
 
-    monkeypatch.setattr(device_module, "AirPurifier", factory)
+    monkeypatch.setattr(device_module, "AirPurifierMiot", factory)
     return MiDevice(ip="1.2.3.4", token="c" * 32), holder
 
 

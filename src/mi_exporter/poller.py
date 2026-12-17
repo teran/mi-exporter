@@ -22,8 +22,7 @@ __all__ = ["Cache", "Poller", "Snapshot"]
 class Device(Protocol):
     """Structural type for anything that can produce a :class:`DeviceReading`."""
 
-    def read(self) -> DeviceReading:
-        ...
+    def read(self) -> DeviceReading: ...
 
 
 @dataclass(frozen=True)
@@ -80,9 +79,7 @@ class Poller:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._run, daemon=True, name="mi-exporter-poller"
-        )
+        self._thread = threading.Thread(target=self._run, daemon=True, name="mi-exporter-poller")
         self._thread.start()
 
     def _run(self) -> None:

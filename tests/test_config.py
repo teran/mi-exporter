@@ -19,7 +19,8 @@ Tests are hermetic: configuration is injected as a plain mapping (or via
 from __future__ import annotations
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given
+from hypothesis import strategies as st
 
 from mi_exporter.config import Config, ConfigError, load_config
 
@@ -31,6 +32,7 @@ VALID_TOKEN = "ab" * 16  # 32 hex chars
 
 
 def base_env(**overrides) -> dict[str, str]:
+    """Return a minimal valid environment dict with the given overrides applied."""
     env = {
         "XIAOMI_IP": VALID_IP,
         "XIAOMI_TOKEN": VALID_TOKEN,
@@ -192,7 +194,7 @@ class TestNoFilesystemConfig:
 
     def test_ignores_log_filename_env(self):
         # Even if an env var is set, it must not become a config field.
-        cfg = load_config(base_env(LOG_FILENAME="/tmp/x.log"))
+        cfg = load_config(base_env(LOG_FILENAME="/var/log/app.log"))
         assert not hasattr(cfg, "log_filename")
 
 
@@ -228,6 +230,8 @@ class TestHypothesis:
 
 class TestConfigIsFrozen:
     def test_config_is_immutable(self):
+        from dataclasses import FrozenInstanceError
+
         cfg = load_config(base_env())
-        with pytest.raises(Exception):
+        with pytest.raises(FrozenInstanceError):
             cfg.listen_addr = ":9999"  # type: ignore[misc]

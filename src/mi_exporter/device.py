@@ -1,6 +1,6 @@
 """Device access: a defensive wrapper around ``python-miio`` (SPEC §5/§9).
 
-This module wraps ``miio.airpurifier.AirPurifier`` (baseline model
+This module wraps ``miio.AirPurifierMiot`` (baseline model
 ``zhimi.airpurifier.mb3``) and reads the MIoT properties listed in
 :data:`PROPERTY_MAP`. Construction performs **no network I/O** (A02); only
 :meth:`MiDevice.read` talks to the device.
@@ -16,7 +16,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from miio.airpurifier import AirPurifier
+from miio import AirPurifierMiot
 from miio.exceptions import DeviceException
 
 __all__ = [
@@ -115,10 +115,10 @@ def coerce_int(value: Any) -> int | None:
 
 
 class MiDevice:
-    """Thin, I/O-free-at-construction wrapper around an ``AirPurifier`` client."""
+    """Thin, I/O-free-at-construction wrapper around an ``AirPurifierMiot`` client."""
 
     def __init__(self, ip: str, token: str, timeout_s: float = 5.0) -> None:
-        self._client = AirPurifier(ip, token, timeout=timeout_s)
+        self._client = AirPurifierMiot(ip, token, timeout=timeout_s, model="zhimi.airpurifier.mb3")
 
     def read(self) -> DeviceReading:
         """Read all :data:`PROPERTY_MAP` properties and parse them defensively.
@@ -129,7 +129,7 @@ class MiDevice:
         """
         props = [{"siid": siid, "piid": piid} for _, siid, piid in PROPERTY_MAP]
         try:
-            raw = self._client.get_properties(props)
+            raw = self._client.get_properties(props, property_getter="get_properties")
         except (DeviceException, OSError) as exc:
             raise DeviceError(f"failed to read device properties: {exc}") from exc
 
@@ -147,9 +147,7 @@ class MiDevice:
             value = values.get((siid, piid))
             if metric == "humidity_percent":
                 parsed = coerce_float(value)
-                kwargs[metric] = (
-                    parsed if parsed is not None and 0 <= parsed <= 100 else None
-                )
+                kwargs[metric] = parsed if parsed is not None and 0 <= parsed <= 100 else None
             elif metric in _FLOAT_METRICS:
                 kwargs[metric] = coerce_float(value)
             else:

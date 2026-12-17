@@ -56,13 +56,13 @@ class FakeDevice:
         self._reading = DeviceReading(temperature_celsius=20.0)
         self._error: Exception | None = None
 
-    def succeed(self, reading: DeviceReading | None = None) -> "FakeDevice":
+    def succeed(self, reading: DeviceReading | None = None) -> FakeDevice:
         self._error = None
         if reading is not None:
             self._reading = reading
         return self
 
-    def fail(self) -> "FakeDevice":
+    def fail(self) -> FakeDevice:
         self._error = DeviceError("offline")
         return self
 
@@ -75,6 +75,7 @@ class FakeDevice:
 
 @pytest.fixture
 def registry():
+    """Return a fresh, isolated :class:`CollectorRegistry` for the test."""
     return CollectorRegistry()
 
 
@@ -94,16 +95,19 @@ def serve(handler_cls):
 
 
 def body(url: str) -> tuple[int, str, dict]:
+    """Fetch ``url`` and return ``(status, decoded_text, headers)``."""
     with urlopen(url) as resp:
         data = resp.read().decode("utf-8")
         return resp.status, data, dict(resp.headers)
 
 
 def metric_lines(text: str) -> set[str]:
+    """Return the non-comment (sample) lines of a Prometheus exposition."""
     return {ln for ln in text.splitlines() if ln and not ln.startswith("#")}
 
 
 def get_value(registry: CollectorRegistry, name: str) -> float:
+    """Return the value of the named metric from ``registry``, else raise."""
     text = generate_latest(registry).decode("utf-8")
     for ln in metric_lines(text):
         metric, _, value = ln.partition(" ")
@@ -138,7 +142,7 @@ class TestDeviceCollector:
 
         text = generate_latest(registry).decode("utf-8")
         names = {ln.split(" ")[0] for ln in metric_lines(text)}
-        assert SPEC_METRICS <= names
+        assert names >= SPEC_METRICS
 
         assert get_value(registry, "mi_exporter_up") == 1.0
         assert get_value(registry, "mi_exporter_temperature_celsius") == 23.5

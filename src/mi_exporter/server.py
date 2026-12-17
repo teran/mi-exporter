@@ -13,8 +13,9 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Iterable
+from typing import Any
 
 from prometheus_client import generate_latest
 from prometheus_client.core import GaugeMetricFamily
@@ -89,16 +90,16 @@ def register_metrics(poller: Poller, registry: CollectorRegistry = REGISTRY) -> 
 def _parse_addr(addr: str) -> tuple[str, int]:
     """Split a ``host:port`` (or ``:port``) address into a socket pair."""
     if addr.startswith(":"):
-        return ("0.0.0.0", int(addr[1:]))
+        return ("0.0.0.0", int(addr[1:]))  # noqa: S104 - bind all interfaces by design
     host, _, port = addr.rpartition(":")
-    return (host or "0.0.0.0", int(port))
+    return (host or "0.0.0.0", int(port))  # noqa: S104 - bind all interfaces by design
 
 
 def make_metrics_handler(registry: CollectorRegistry = REGISTRY) -> type[BaseHTTPRequestHandler]:
     """Return a handler serving ``/metrics`` via native ``generate_latest``."""
 
     class MetricsHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 (http.server API)
+        def do_GET(self) -> None:
             if self.path != "/metrics":
                 self.send_error(404)
                 return
@@ -119,7 +120,7 @@ def make_internal_handler(poller: Poller) -> type[BaseHTTPRequestHandler]:
     """Return a handler serving ``/healthz`` and ``/readyz`` probes."""
 
     class InternalHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 (http.server API)
+        def do_GET(self) -> None:
             if self.path == "/healthz":
                 self._respond(200, b"ok")
             elif self.path == "/readyz":

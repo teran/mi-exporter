@@ -1,7 +1,7 @@
 """Hermetic unit tests for ``mi_exporter.device`` (SPEC §5/§9, S17/S25, T03).
 
 These tests NEVER touch a real Xiaomi device or the network. The ``python-miio``
-``AirPurifier`` class is patched (T03) with a fake, so every property read is a
+``AirPurifierMiot`` class is patched (T03) with a fake, so every property read is a
 hermetic simulation.
 
 Contract under test (see the @qa report for the full assumed API):
@@ -25,16 +25,18 @@ these may crash ``read()`` (S17) or trigger any unsafe deserialization (S25).
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given
+from hypothesis import strategies as st
 
 from mi_exporter import device as device_module
 from mi_exporter.device import (
+    PROPERTY_MAP,
     DeviceError,
     DeviceReading,
     MiDevice,
-    PROPERTY_MAP,
     coerce_float,
     coerce_int,
 )
@@ -56,26 +58,29 @@ EXPECTED_METRICS = {
 
 
 class FakeAirPurifier:
-    """Stand-in for ``miio.airpurifier.AirPurifier``."""
+    """Stand-in for ``miio.AirPurifierMiot``."""
 
-    def __init__(self, ip: str = "", token: str = "", timeout: float = 5.0) -> None:
+    def __init__(self, ip: str = "", token: str = "", timeout: float = 5.0, **kwargs: Any) -> None:
         self.ip = ip
         self.token = token
         self.timeout = timeout
+        self.model = kwargs.get("model")
         self.get_properties_calls = 0
+        self.last_kwargs: dict = {}
         self._values: list | None = None
         self._error: Exception | None = None
 
-    def set_values(self, values: list) -> "FakeAirPurifier":
+    def set_values(self, values: list) -> FakeAirPurifier:
         self._values = values
         return self
 
-    def set_error(self, error: Exception) -> "FakeAirPurifier":
+    def set_error(self, error: Exception) -> FakeAirPurifier:
         self._error = error
         return self
 
-    def get_properties(self, props):
+    def get_properties(self, props, **kwargs):
         self.get_properties_calls += 1
+        self.last_kwargs = kwargs
         if self._error is not None:
             raise self._error
         if self._values is not None:
@@ -85,24 +90,24 @@ class FakeAirPurifier:
 
 @pytest.fixture
 def fake_airpurifier(monkeypatch):
-    """Patch ``mi_exporter.device.AirPurifier`` so no real network is used.
+    """Patch ``mi_exporter.device.AirPurifierMiot`` so no real network is used.
 
     Returns a holder dict; the created fake instance is stored under
     ``holder["instance"]`` so tests can configure it after ``MiDevice`` is built.
     """
     holder: dict = {}
 
-    def _factory(ip: str, token: str, timeout: float = 5.0) -> FakeAirPurifier:
-        instance = FakeAirPurifier(ip, token, timeout)
+    def _factory(ip: str, token: str, timeout: float = 5.0, **kwargs: Any) -> FakeAirPurifier:
+        instance = FakeAirPurifier(ip, token, timeout, **kwargs)
         holder["instance"] = instance
         return instance
 
-    monkeypatch.setattr(device_module, "AirPurifier", _factory)
+    monkeypatch.setattr(device_module, "AirPurifierMiot", _factory)
     return holder
 
 
 def make_valid_values() -> list[dict]:
-    """A realistic, well-formed MIoT response aligned to PROPERTY_MAP order."""
+    """Return a realistic, well-formed MIoT response aligned to PROPERTY_MAP order."""
     return [
         {"siid": 3, "piid": 8, "value": 23.5},  # temperature_celsius
         {"siid": 3, "piid": 7, "value": 41},  # humidity_percent
@@ -154,6 +159,11 @@ class TestConstruction:
         MiDevice(ip="10.0.0.9", token="b" * 32)
         assert fake_airpurifier["instance"].timeout > 0
 
+    def test_construction_passes_baseline_model(self, fake_airpurifier):
+        # SPEC baseline: Air Purifier 3H (zhimi.airpurifier.mb3) is a MIoT device.
+        MiDevice(ip="10.0.0.9", token="b" * 32)
+        assert fake_airpurifier["instance"].model == "zhimi.airpurifier.mb3"
+
 
 # --------------------------------------------------------------------------
 # Happy path (real parsing, no mocks of the code under test)
@@ -183,6 +193,16 @@ class TestReadHappyPath:
         dev = MiDevice(ip="1.2.3.4", token="c" * 32)
         fake_airpurifier["instance"].set_values(vals)
         assert dev.read().temperature_celsius == 23.5
+
+    def test_read_uses_miot_get_properties(self, fake_airpurifier):
+        # A MIoT device reads via property_getter="get_properties" (the default
+        # "get_prop" is the legacy miIO method name).
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32)
+        fake_airpurifier["instance"].set_values(make_valid_values())
+        dev.read()
+        inst = fake_airpurifier["instance"]
+        assert inst.get_properties_calls == 1
+        assert inst.last_kwargs.get("property_getter") == "get_properties"
 
 
 # --------------------------------------------------------------------------
