@@ -172,7 +172,7 @@ mi-exporter/
 - **S25** Device responses parsed with strict, defensive parsing; never
   `eval`/unsafe deserialization of device data.
 
-### Class security — server (SRV) + hardening (S16–S29)
+### Class security — server (SRV) + hardening (S16–S28)
 
 - **SRV01/S01** TLS external.
 - **SRV02/S20** Safe HTTP headers on the HTTP server (X-Content-Type-Options,
@@ -190,14 +190,7 @@ mi-exporter/
   exposed beyond it, **default-deny / auth is enforced by the reverse proxy**
   (never in-app). The model is explicit and documented — no implicit trust of
   callers.
-- **S16/S29** Least privilege + minimal runtime image: container runs **non-root**
-  (`appuser`, uid 10001, no sudo), and the runtime stage contains **no compiler,
-  no package installer, no build toolchain** — build tools live only in the
-  `builder` stage and are never copied into runtime (**N63**). Ideal is
-  `FROM scratch`; here a slim distro is used for the Python runtime, but it ships
-  no way to install/elevate (non-root, no sudo, no writable system paths). At
-  runtime the deployment is expected to run with **`cap-drop=ALL`** and a
-  **read-only rootfs** (`--read-only`).
+- **S16** Least privilege: container runs **non-root**, minimal runtime image.
 - **S17** Input validation at the boundary: device values validated (ranges,
   types) before being written to gauges; the single device target is validated
   as an IP at config load.
