@@ -117,8 +117,10 @@ def coerce_int(value: Any) -> int | None:
 class MiDevice:
     """Thin, I/O-free-at-construction wrapper around an ``AirPurifierMiot`` client."""
 
-    def __init__(self, ip: str, token: str, timeout_s: float = 5.0) -> None:
-        self._client = AirPurifierMiot(ip, token, timeout=timeout_s, model="zhimi.airpurifier.mb3")
+    def __init__(
+        self, ip: str, token: str, model: str = "zhimi.airpurifier.mb3", timeout_s: float = 5.0
+    ) -> None:
+        self._client = AirPurifierMiot(ip, token, timeout=timeout_s, model=model)
 
     def read(self) -> DeviceReading:
         """Read all :data:`PROPERTY_MAP` properties and parse them defensively.

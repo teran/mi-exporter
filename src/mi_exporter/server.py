@@ -23,7 +23,7 @@ from prometheus_client.registry import REGISTRY, Collector, CollectorRegistry
 
 from mi_exporter.config import Config, load_config
 from mi_exporter.device import MiDevice
-from mi_exporter.poller import Poller, Snapshot
+from mi_exporter.poller import Poller, PollerManager, Snapshot
 
 __all__ = [
     "DeviceCollector",
@@ -60,29 +60,44 @@ def _gauge_value(snap: Snapshot, attr: str) -> float:
 
 
 class DeviceCollector(Collector):
-    """Exposes the SPEC §9 device gauge families from the poller's cache."""
+    """Exposes the SPEC §9 device gauge families from the poller manager.
 
-    def __init__(self, poller: Poller) -> None:
-        self._poller = poller
+    Every gauge family (including ``mi_exporter_up``) carries a ``device``
+    label so multiple devices are exposed as distinct series. The registry
+    consumes the ``collect`` generator lazily, so all families are fully
+    populated with ``add_metric`` BEFORE any is yielded.
+    """
+
+    def __init__(self, manager: PollerManager) -> None:
+        self._manager = manager
 
     def collect(self) -> Iterable[GaugeMetricFamily]:
-        snap = self._poller.snapshot()
-        yield GaugeMetricFamily(
+        up = GaugeMetricFamily(
             "mi_exporter_up",
             "Whether the last device poll succeeded (1) or failed (0).",
-            value=1.0 if snap.up else 0.0,
+            labels=["device"],
         )
-        for name, attr in _GAUGE_ATTRS:
-            yield GaugeMetricFamily(
+        gauges: dict[str, GaugeMetricFamily] = {
+            name: GaugeMetricFamily(
                 name,
                 f"Device property {attr} (0.0 when unavailable).",
-                value=_gauge_value(snap, attr),
+                labels=["device"],
             )
+            for name, attr in _GAUGE_ATTRS
+        }
+        for key, snap in self._manager.items():
+            up.add_metric([key], 1.0 if snap.up else 0.0)
+            for name, attr in _GAUGE_ATTRS:
+                gauges[name].add_metric([key], _gauge_value(snap, attr))
+        yield up
+        yield from gauges.values()
 
 
-def register_metrics(poller: Poller, registry: CollectorRegistry = REGISTRY) -> DeviceCollector:
+def register_metrics(
+    manager: PollerManager, registry: CollectorRegistry = REGISTRY
+) -> DeviceCollector:
     """Register a :class:`DeviceCollector` on ``registry`` and return it."""
-    collector = DeviceCollector(poller)
+    collector = DeviceCollector(manager)
     registry.register(collector)
     return collector
 
@@ -116,7 +131,7 @@ def make_metrics_handler(registry: CollectorRegistry = REGISTRY) -> type[BaseHTT
     return MetricsHandler
 
 
-def make_internal_handler(poller: Poller) -> type[BaseHTTPRequestHandler]:
+def make_internal_handler(manager: PollerManager) -> type[BaseHTTPRequestHandler]:
     """Return a handler serving ``/healthz`` and ``/readyz`` probes."""
 
     class InternalHandler(BaseHTTPRequestHandler):
@@ -124,7 +139,7 @@ def make_internal_handler(poller: Poller) -> type[BaseHTTPRequestHandler]:
             if self.path == "/healthz":
                 self._respond(200, b"ok")
             elif self.path == "/readyz":
-                if poller.snapshot().up:
+                if manager.all_up():
                     self._respond(200, b"ok")
                 else:
                     self.send_error(503)
@@ -152,10 +167,10 @@ def create_metrics_server(
     return ThreadingHTTPServer((host, port), make_metrics_handler(registry))
 
 
-def create_internal_server(internal_addr: str, poller: Poller) -> ThreadingHTTPServer:
+def create_internal_server(internal_addr: str, manager: PollerManager) -> ThreadingHTTPServer:
     """Create the internal HTTP server for the probes on ``internal_addr``."""
     host, port = _parse_addr(internal_addr)
-    return ThreadingHTTPServer((host, port), make_internal_handler(poller))
+    return ThreadingHTTPServer((host, port), make_internal_handler(manager))
 
 
 def _setup_logging(log_level: str, log_format: str) -> None:
@@ -200,28 +215,39 @@ def _serve(metrics_server: ThreadingHTTPServer, internal_server: ThreadingHTTPSe
 
 
 def main() -> None:
-    """Composition root: wire config -> device -> poller -> HTTP servers."""
+    """Composition root: wire config -> devices -> pollers -> HTTP servers."""
     cfg: Config = load_config()
     _setup_logging(cfg.log_level, cfg.log_format)
     logger = logging.getLogger("mi_exporter")
-    logger.info("starting mi-exporter (token=%s)", cfg.token_masked)
+    logger.info(
+        "starting mi-exporter with %d device(s): %s",
+        len(cfg.devices),
+        ", ".join(spec.label for spec in cfg.devices),
+    )
 
-    device = MiDevice(cfg.xiaomi_ip, cfg.xiaomi_token, timeout_s=5.0)
-    poller = Poller(device, interval_s=cfg.poll_interval_s)
-    register_metrics(poller)
+    manager = PollerManager(
+        Poller(
+            device=MiDevice(spec.ip, spec.token, model=spec.model, timeout_s=5.0),
+            interval_s=spec.poll_interval_s or cfg.poll_interval_s,
+            key=spec.label,
+        )
+        for spec in cfg.devices
+    )
+    register_metrics(manager)
 
     metrics_server = create_metrics_server(cfg.listen_addr)
-    internal_server = create_internal_server(cfg.internal_addr, poller)
+    internal_server = create_internal_server(cfg.internal_addr, manager)
 
     logger.info(
-        "serving /metrics on %s, /healthz /readyz on %s",
+        "serving %d device(s) on %s, /healthz /readyz on %s",
+        len(cfg.devices),
         cfg.listen_addr,
         cfg.internal_addr,
     )
 
-    poller.start()
+    manager.start()
     try:
         _serve(metrics_server, internal_server)
     finally:
-        poller.stop()
+        manager.stop()
         metrics_server.server_close()

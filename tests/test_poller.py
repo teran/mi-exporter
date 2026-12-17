@@ -20,7 +20,7 @@ import time
 import pytest
 
 from mi_exporter.device import DeviceError, DeviceReading
-from mi_exporter.poller import Cache, Poller, Snapshot
+from mi_exporter.poller import Cache, Poller, PollerManager, Snapshot
 
 
 class FakeDevice:
@@ -185,3 +185,72 @@ class TestConcurrency:
         snap = cache.snapshot()
         assert snap.up is True
         assert snap.reading.temperature_celsius == 9.0
+
+
+# --------------------------------------------------------------------------
+# PollerManager (multi-device)
+# --------------------------------------------------------------------------
+class TestPollerManager:
+    def test_items_returns_per_device_snapshots(self):
+        dev_a = FakeDevice().succeed(DeviceReading(temperature_celsius=21.0))
+        dev_b = FakeDevice().fail()
+        pa = Poller(device=dev_a, interval_s=1.0, key="a")
+        pb = Poller(device=dev_b, interval_s=1.0, key="b")
+        pa.poll_once()
+        pb.poll_once()
+        mgr = PollerManager([pa, pb])
+        items = dict(mgr.items())
+        assert set(items) == {"a", "b"}
+        assert items["a"].up is True
+        assert items["b"].up is False
+
+    def test_all_up_true_when_all_up(self):
+        dev_a = FakeDevice().succeed()
+        dev_b = FakeDevice().succeed()
+        pa = Poller(device=dev_a, interval_s=1.0, key="a")
+        pb = Poller(device=dev_b, interval_s=1.0, key="b")
+        pa.poll_once()
+        pb.poll_once()
+        assert PollerManager([pa, pb]).all_up() is True
+
+    def test_all_up_false_when_any_down(self):
+        dev_a = FakeDevice().succeed()
+        dev_b = FakeDevice().fail()
+        pa = Poller(device=dev_a, interval_s=1.0, key="a")
+        pb = Poller(device=dev_b, interval_s=1.0, key="b")
+        pa.poll_once()
+        pb.poll_once()
+        assert PollerManager([pa, pb]).all_up() is False
+
+    def test_all_up_false_when_all_down(self):
+        pa = Poller(device=FakeDevice().fail(), interval_s=1.0, key="a")
+        pb = Poller(device=FakeDevice().fail(), interval_s=1.0, key="b")
+        pa.poll_once()
+        pb.poll_once()
+        assert PollerManager([pa, pb]).all_up() is False
+
+    def test_start_stops_all(self):
+        dev_a = FakeDevice().succeed()
+        dev_b = FakeDevice().succeed()
+        pa = Poller(device=dev_a, interval_s=0.01, key="a")
+        pb = Poller(device=dev_b, interval_s=0.01, key="b")
+        mgr = PollerManager([pa, pb])
+        mgr.start()
+        time.sleep(0.05)
+        assert dev_a.read_calls >= 1
+        assert dev_b.read_calls >= 1
+        mgr.stop()
+        a_after = dev_a.read_calls
+        b_after = dev_b.read_calls
+        time.sleep(0.02)
+        assert dev_a.read_calls == a_after
+        assert dev_b.read_calls == b_after
+
+    def test_poller_key_property(self):
+        p = Poller(device=FakeDevice(), interval_s=1.0, key="k")
+        assert p.key == "k"
+
+    def test_poller_default_key_empty(self):
+        # Backward compatibility: key defaults to "" when not supplied.
+        p = Poller(device=FakeDevice(), interval_s=1.0)
+        assert p.key == ""

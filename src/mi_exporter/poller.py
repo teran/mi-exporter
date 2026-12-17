@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Protocol
 
 from mi_exporter.device import DeviceError, DeviceReading
 
-__all__ = ["Cache", "Poller", "Snapshot"]
+__all__ = ["Cache", "Poller", "PollerManager", "Snapshot"]
 
 
 class Device(Protocol):
@@ -53,12 +54,24 @@ class Cache:
 class Poller:
     """Runs one device read per tick and publishes a :class:`Snapshot`."""
 
-    def __init__(self, device: Device, interval_s: float, cache: Cache | None = None) -> None:
+    def __init__(
+        self,
+        device: Device,
+        interval_s: float,
+        cache: Cache | None = None,
+        key: str = "",
+    ) -> None:
         self._device = device
         self._interval_s = interval_s
         self._cache = cache if cache is not None else Cache()
+        self._key = key
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+
+    @property
+    def key(self) -> str:
+        """The metric label value identifying this poller's device."""
+        return self._key
 
     def poll_once(self) -> Snapshot:
         """Perform exactly one poll attempt and publish the resulting snapshot."""
@@ -93,3 +106,33 @@ class Poller:
         if self._thread is not None:
             self._thread.join(timeout=max(self._interval_s + 1.0, 1.0))
             self._thread = None
+
+
+class PollerManager:
+    """Owns one :class:`Poller` per device; each has its own :class:`Cache` (X05).
+
+    The manager drives every poller's lifecycle together and exposes their
+    latest snapshots so the HTTP layer can render one series per device.
+    """
+
+    def __init__(self, pollers: Iterable[Poller]) -> None:
+        self._pollers = tuple(pollers)
+
+    def start(self) -> None:
+        """Start every poller's background loop (idempotent per poller)."""
+        for poller in self._pollers:
+            poller.start()
+
+    def stop(self) -> None:
+        """Stop every poller's background loop."""
+        for poller in self._pollers:
+            poller.stop()
+
+    def items(self) -> Iterable[tuple[str, Snapshot]]:
+        """Yield ``(key, snapshot)`` for every managed poller."""
+        for poller in self._pollers:
+            yield poller.key, poller.snapshot()
+
+    def all_up(self) -> bool:
+        """Return True only when every managed poller's latest snapshot is up."""
+        return all(snap.up for _, snap in self.items())

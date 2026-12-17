@@ -164,6 +164,17 @@ class TestConstruction:
         MiDevice(ip="10.0.0.9", token="b" * 32)
         assert fake_airpurifier["instance"].model == "zhimi.airpurifier.mb3"
 
+    def test_construction_passes_custom_model(self, fake_airpurifier):
+        # Multi-device support: each device may carry its own model, which must
+        # be forwarded to AirPurifierMiot (the boundary).
+        MiDevice(ip="10.0.0.9", token="b" * 32, model="zhimi.airpurifier.mb2")
+        assert fake_airpurifier["instance"].model == "zhimi.airpurifier.mb2"
+
+    def test_construction_forwards_model_positionally(self, fake_airpurifier):
+        # New signature is (ip, token, model="...", timeout_s=5.0).
+        MiDevice("10.0.0.9", "b" * 32, "zhimi.airpurifier.mb2")
+        assert fake_airpurifier["instance"].model == "zhimi.airpurifier.mb2"
+
 
 # --------------------------------------------------------------------------
 # Happy path (real parsing, no mocks of the code under test)

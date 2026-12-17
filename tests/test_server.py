@@ -6,13 +6,15 @@ in a registry and rendered by ``generate_latest``):
 
 - ``GET /metrics`` exposes the SPEC §9 device gauges via the custom
   ``DeviceCollector`` (native exposition, text/plain).
+- Every gauge family AND ``mi_exporter_up`` carry a ``device`` label.
+- Multi-device: two devices with distinct values, both present; a failing
+  device only zeroes its own ``mi_exporter_up`` and makes ``/readyz`` 503.
 - ``GET /healthz`` / ``GET /readyz`` are served by the internal handler.
 - A scrape NEVER blocks on the device — it reads the poller's in-memory cache
   and never calls ``device.read()`` (A02).
 
 All servers bind to 127.0.0.1 on an ephemeral port; no external network, no
-real device (T03). A fresh ``CollectorRegistry`` is used per test to avoid
-cross-test pollution of the global default registry.
+real device (T03). A fresh ``CollectorRegistry`` is used per test.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import pytest
 from prometheus_client import CollectorRegistry, generate_latest
 
 from mi_exporter.device import DeviceError, DeviceReading
-from mi_exporter.poller import Poller
+from mi_exporter.poller import Poller, PollerManager
 from mi_exporter.server import (
     DeviceCollector,
     make_internal_handler,
@@ -73,6 +75,16 @@ class FakeDevice:
         return self._reading
 
 
+def make_manager(*items):
+    """Build a PollerManager from (key, FakeDevice) pairs, polling each once."""
+    pollers = []
+    for key, device in items:
+        p = Poller(device=device, interval_s=1.0, key=key)
+        p.poll_once()
+        pollers.append(p)
+    return PollerManager(pollers)
+
+
 @pytest.fixture
 def registry():
     """Return a fresh, isolated :class:`CollectorRegistry` for the test."""
@@ -106,79 +118,192 @@ def metric_lines(text: str) -> set[str]:
     return {ln for ln in text.splitlines() if ln and not ln.startswith("#")}
 
 
-def get_value(registry: CollectorRegistry, name: str) -> float:
-    """Return the value of the named metric from ``registry``, else raise."""
+def parse_sample(line: str) -> tuple[str, dict[str, str], float]:
+    """Parse one sample line into (metric_name, labels, value).
+
+    Handles both labeled lines (``mi_exporter_up{device="x"} 1.0``) and
+    unlabeled lines (``mi_exporter_up 1.0``).
+    """
+    head, _, value = line.rpartition(" ")
+    if "{" in head:
+        name, labels_part = head.split("{", 1)
+        labels_part = labels_part.rstrip("}")
+        labels: dict[str, str] = {}
+        for pair in labels_part.split(","):
+            if not pair:
+                continue
+            k, _, v = pair.partition("=")
+            labels[k] = v.strip('"')
+    else:
+        name = head
+        labels = {}
+    return name, labels, float(value)
+
+
+def get_value(
+    registry: CollectorRegistry, name: str, labels: dict[str, str] | None = None
+) -> float:
+    """Return the value of the named metric (optionally filtered by labels)."""
     text = generate_latest(registry).decode("utf-8")
+    found: list[float] = []
     for ln in metric_lines(text):
-        metric, _, value = ln.partition(" ")
-        if metric == name:
-            return float(value)
-    raise AssertionError(f"metric {name!r} not found in exposition:\n{text}")
+        mname, mlabels, value = parse_sample(ln)
+        if mname == name and (labels is None or mlabels == labels):
+            found.append(value)
+    if not found:
+        raise AssertionError(f"metric {name!r} labels={labels!r} not found:\n{text}")
+    assert len(found) == 1, f"metric {name!r} labels={labels!r} matched {len(found)}: {found}"
+    return found[0]
+
+
+def sample_values(text: str) -> dict[tuple[str, str], float]:
+    """Map ``(metric_name, device_label)`` -> value for every sample in ``text``."""
+    out: dict[tuple[str, str], float] = {}
+    for ln in metric_lines(text):
+        name, labels, value = parse_sample(ln)
+        out[(name, labels.get("device", ""))] = value
+    return out
 
 
 # --------------------------------------------------------------------------
-# DeviceCollector exposes the SPEC §9 surface (native exposition)
+# DeviceCollector exposes the SPEC §9 surface (native exposition, device label)
 # --------------------------------------------------------------------------
 class TestDeviceCollector:
-    def test_registers_all_spec_metrics(self, registry):
-        device = FakeDevice().succeed(
-            DeviceReading(
-                temperature_celsius=23.5,
-                humidity_percent=41,
-                pm25_density_ugm3=12,
-                filter_life_percent=87,
-                filter_used_hours=120.5,
-                motor_speed_rpm=650,
-                aqi_state=1,
-                power=1,
-                mode=2,
-                fault=0,
-                use_time_hours=98,
+    def test_registers_all_spec_metrics_with_device_label(self, registry):
+        mgr = make_manager(
+            (
+                "living",
+                FakeDevice().succeed(
+                    DeviceReading(
+                        temperature_celsius=23.5,
+                        humidity_percent=41,
+                        pm25_density_ugm3=12,
+                        filter_life_percent=87,
+                        filter_used_hours=120.5,
+                        motor_speed_rpm=650,
+                        aqi_state=1,
+                        power=1,
+                        mode=2,
+                        fault=0,
+                        use_time_hours=98,
+                    )
+                ),
             )
         )
-        poller = Poller(device=device, interval_s=1.0)
-        poller.poll_once()
-        register_metrics(poller, registry=registry)
+        register_metrics(mgr, registry=registry)
 
         text = generate_latest(registry).decode("utf-8")
-        names = {ln.split(" ")[0] for ln in metric_lines(text)}
+        names = {parse_sample(ln)[0] for ln in metric_lines(text)}
         assert names >= SPEC_METRICS
 
-        assert get_value(registry, "mi_exporter_up") == 1.0
-        assert get_value(registry, "mi_exporter_temperature_celsius") == 23.5
-        assert get_value(registry, "mi_exporter_humidity_percent") == 41.0
-        assert get_value(registry, "mi_exporter_pm25_density_ugm3") == 12.0
-        assert get_value(registry, "mi_exporter_filter_used_hours") == 120.5
-        assert get_value(registry, "mi_exporter_motor_speed_rpm") == 650.0
-        assert get_value(registry, "mi_exporter_aqi_state") == 1.0
+        assert get_value(registry, "mi_exporter_up", labels={"device": "living"}) == 1.0
+        assert (
+            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "living"})
+            == 23.5
+        )
+        assert (
+            get_value(registry, "mi_exporter_humidity_percent", labels={"device": "living"}) == 41.0
+        )
+        assert (
+            get_value(registry, "mi_exporter_pm25_density_ugm3", labels={"device": "living"})
+            == 12.0
+        )
+        assert (
+            get_value(registry, "mi_exporter_filter_used_hours", labels={"device": "living"})
+            == 120.5
+        )
+        assert (
+            get_value(registry, "mi_exporter_motor_speed_rpm", labels={"device": "living"}) == 650.0
+        )
+        assert get_value(registry, "mi_exporter_aqi_state", labels={"device": "living"}) == 1.0
 
     def test_up_zero_when_poll_failed(self, registry):
-        device = FakeDevice().fail()
-        poller = Poller(device=device, interval_s=1.0)
-        poller.poll_once()
-        register_metrics(poller, registry=registry)
-        assert get_value(registry, "mi_exporter_up") == 0.0
+        mgr = make_manager(("bedroom", FakeDevice().fail()))
+        register_metrics(mgr, registry=registry)
+        assert get_value(registry, "mi_exporter_up", labels={"device": "bedroom"}) == 0.0
 
     def test_metric_families_have_help_text(self, registry):
-        device = FakeDevice().succeed()
-        poller = Poller(device=device, interval_s=1.0)
-        poller.poll_once()
-        register_metrics(poller, registry=registry)
+        mgr = make_manager(("living", FakeDevice().succeed()))
+        register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
         assert "# HELP mi_exporter_temperature_celsius" in text
         assert "# TYPE mi_exporter_temperature_celsius gauge" in text
 
     def test_none_metrics_render_as_zero(self, registry):
-        # A reading that leaves a metric unset (None) must render as 0.0
-        # (server._gauge_value returns 0.0 when the value is None).
-        device = FakeDevice().succeed(DeviceReading(temperature_celsius=22.0))
-        poller = Poller(device=device, interval_s=1.0)
-        poller.poll_once()
-        register_metrics(poller, registry=registry)
-        # pm25_density_ugm3 is None in this reading -> must be 0.0
-        assert get_value(registry, "mi_exporter_pm25_density_ugm3") == 0.0
-        # a set value is unaffected
-        assert get_value(registry, "mi_exporter_temperature_celsius") == 22.0
+        mgr = make_manager(
+            ("living", FakeDevice().succeed(DeviceReading(temperature_celsius=22.0)))
+        )
+        register_metrics(mgr, registry=registry)
+        assert (
+            get_value(registry, "mi_exporter_pm25_density_ugm3", labels={"device": "living"}) == 0.0
+        )
+        assert (
+            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "living"})
+            == 22.0
+        )
+
+    def test_every_gauge_carries_device_label(self, registry):
+        mgr = make_manager(("x", FakeDevice().succeed()))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        labeled = {parse_sample(ln)[0] for ln in metric_lines(text)}
+        # Every emitted sample line must carry the device label.
+        for ln in metric_lines(text):
+            assert '{device="x"}' in ln, f"missing device label on: {ln}"
+        assert labeled >= SPEC_METRICS
+
+
+# --------------------------------------------------------------------------
+# Multi-device
+# --------------------------------------------------------------------------
+class TestMultiDevice:
+    def test_two_devices_distinct_values_both_present(self, registry):
+        mgr = make_manager(
+            (
+                "living",
+                FakeDevice().succeed(DeviceReading(temperature_celsius=22.0, humidity_percent=40)),
+            ),
+            (
+                "bedroom",
+                FakeDevice().succeed(DeviceReading(temperature_celsius=19.0, humidity_percent=35)),
+            ),
+        )
+        register_metrics(mgr, registry=registry)
+        assert get_value(registry, "mi_exporter_up", labels={"device": "living"}) == 1.0
+        assert get_value(registry, "mi_exporter_up", labels={"device": "bedroom"}) == 1.0
+        assert (
+            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "living"})
+            == 22.0
+        )
+        assert (
+            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "bedroom"})
+            == 19.0
+        )
+        assert (
+            get_value(registry, "mi_exporter_humidity_percent", labels={"device": "living"}) == 40.0
+        )
+        assert (
+            get_value(registry, "mi_exporter_humidity_percent", labels={"device": "bedroom"})
+            == 35.0
+        )
+
+    def test_one_failing_only_its_up_is_zero(self, registry):
+        mgr = make_manager(
+            ("living", FakeDevice().succeed(DeviceReading(temperature_celsius=22.0))),
+            ("bedroom", FakeDevice().fail()),
+        )
+        register_metrics(mgr, registry=registry)
+        assert get_value(registry, "mi_exporter_up", labels={"device": "living"}) == 1.0
+        assert get_value(registry, "mi_exporter_up", labels={"device": "bedroom"}) == 0.0
+        # Failing device's gauges render 0.0; healthy device unaffected.
+        assert (
+            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "living"})
+            == 22.0
+        )
+        assert (
+            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "bedroom"})
+            == 0.0
+        )
 
 
 # --------------------------------------------------------------------------
@@ -186,10 +311,13 @@ class TestDeviceCollector:
 # --------------------------------------------------------------------------
 class TestMetricsEndpoint:
     def test_metrics_endpoint_serves_gauges(self, registry):
-        device = FakeDevice().succeed(DeviceReading(temperature_celsius=22.0, humidity_percent=44))
-        poller = Poller(device=device, interval_s=1.0)
-        poller.poll_once()
-        register_metrics(poller, registry=registry)
+        mgr = make_manager(
+            (
+                "living",
+                FakeDevice().succeed(DeviceReading(temperature_celsius=22.0, humidity_percent=44)),
+            )
+        )
+        register_metrics(mgr, registry=registry)
 
         handler = make_metrics_handler(registry)
         with serve(handler) as base:
@@ -197,16 +325,14 @@ class TestMetricsEndpoint:
 
         assert status == 200
         assert headers["Content-Type"].startswith("text/plain")
-        lines = metric_lines(text)
-        assert "mi_exporter_up 1.0" in lines
-        assert "mi_exporter_temperature_celsius 22.0" in lines
-        assert "mi_exporter_humidity_percent 44.0" in lines
+        vals = sample_values(text)
+        assert vals[("mi_exporter_up", "living")] == 1.0
+        assert vals[("mi_exporter_temperature_celsius", "living")] == 22.0
+        assert vals[("mi_exporter_humidity_percent", "living")] == 44.0
 
     def test_metrics_returns_404_for_unknown_path(self, registry):
-        device = FakeDevice().succeed()
-        poller = Poller(device=device, interval_s=1.0)
-        poller.poll_once()
-        register_metrics(poller, registry=registry)
+        mgr = make_manager(("living", FakeDevice().succeed()))
+        register_metrics(mgr, registry=registry)
         handler = make_metrics_handler(registry)
         with serve(handler) as base:
             try:
@@ -222,16 +348,15 @@ class TestMetricsEndpoint:
 class TestScrapeDoesNotBlock:
     def test_scrape_reads_cache_not_device(self, registry):
         device = FakeDevice().succeed(DeviceReading(temperature_celsius=18.0))
-        poller = Poller(device=device, interval_s=1.0)
-        poller.poll_once()
+        mgr = make_manager(("living", device))
         before = device.read_calls
-        register_metrics(poller, registry=registry)
+        register_metrics(mgr, registry=registry)
 
         handler = make_metrics_handler(registry)
         with serve(handler) as base:
             for _ in range(3):
                 _, text, _ = body(f"{base}/metrics")
-                assert "mi_exporter_temperature_celsius 18.0" in metric_lines(text)
+                assert sample_values(text)[("mi_exporter_temperature_celsius", "living")] == 18.0
 
         # Serving /metrics must not have caused any further device reads.
         assert device.read_calls == before
@@ -242,28 +367,39 @@ class TestScrapeDoesNotBlock:
 # --------------------------------------------------------------------------
 class TestInternalEndpoints:
     def test_healthz_ok(self):
-        device = FakeDevice().succeed()
-        poller = Poller(device=device, interval_s=1.0)
-        handler = make_internal_handler(poller)
+        mgr = make_manager(("a", FakeDevice().succeed()))
+        handler = make_internal_handler(mgr)
         with serve(handler) as base:
             status, text, _ = body(f"{base}/healthz")
         assert status == 200
         assert text == "ok"
 
-    def test_readyz_ok_when_up(self):
-        device = FakeDevice().succeed()
-        poller = Poller(device=device, interval_s=1.0)
-        poller.poll_once()
-        handler = make_internal_handler(poller)
+    def test_readyz_ok_when_all_up(self):
+        mgr = make_manager(
+            ("a", FakeDevice().succeed()),
+            ("b", FakeDevice().succeed()),
+        )
+        handler = make_internal_handler(mgr)
         with serve(handler) as base:
             status, _, _ = body(f"{base}/readyz")
         assert status == 200
 
+    def test_readyz_503_when_any_down(self):
+        mgr = make_manager(
+            ("a", FakeDevice().succeed()),
+            ("b", FakeDevice().fail()),
+        )
+        handler = make_internal_handler(mgr)
+        with serve(handler) as base:
+            try:
+                body(f"{base}/readyz")
+                raise AssertionError("expected 503")
+            except Exception as exc:
+                assert "503" in str(exc)
+
     def test_readyz_503_when_down(self):
-        device = FakeDevice().fail()
-        poller = Poller(device=device, interval_s=1.0)
-        poller.poll_once()
-        handler = make_internal_handler(poller)
+        mgr = make_manager(("a", FakeDevice().fail()))
+        handler = make_internal_handler(mgr)
         with serve(handler) as base:
             try:
                 body(f"{base}/readyz")
@@ -272,9 +408,8 @@ class TestInternalEndpoints:
                 assert "503" in str(exc)
 
     def test_internal_404_for_unknown_path(self):
-        device = FakeDevice().succeed()
-        poller = Poller(device=device, interval_s=1.0)
-        handler = make_internal_handler(poller)
+        mgr = make_manager(("a", FakeDevice().succeed()))
+        handler = make_internal_handler(mgr)
         with serve(handler) as base:
             try:
                 body(f"{base}/other")
@@ -288,7 +423,6 @@ class TestInternalEndpoints:
 # --------------------------------------------------------------------------
 class TestRegistration:
     def test_register_metrics_returns_device_collector(self, registry):
-        device = FakeDevice().succeed()
-        poller = Poller(device=device, interval_s=1.0)
-        collector = register_metrics(poller, registry=registry)
+        mgr = make_manager(("a", FakeDevice().succeed()))
+        collector = register_metrics(mgr, registry=registry)
         assert isinstance(collector, DeviceCollector)
