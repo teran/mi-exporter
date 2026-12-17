@@ -16,7 +16,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Iterable
 
-from prometheus_client import GaugeMetricFamily, generate_latest
+from prometheus_client import generate_latest
+from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.registry import REGISTRY, Collector, CollectorRegistry
 
 from mi_exporter.config import Config, load_config
@@ -78,9 +79,7 @@ class DeviceCollector(Collector):
             )
 
 
-def register_metrics(
-    poller: Poller, registry: CollectorRegistry = REGISTRY
-) -> DeviceCollector:
+def register_metrics(poller: Poller, registry: CollectorRegistry = REGISTRY) -> DeviceCollector:
     """Register a :class:`DeviceCollector` on ``registry`` and return it."""
     collector = DeviceCollector(poller)
     registry.register(collector)
