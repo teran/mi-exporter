@@ -42,7 +42,7 @@ docker run -d --name mi-exporter \
   --network host \
   -e XIAOMI_IP=<device-ip> \
   -e XIAOMI_TOKEN=<32-hex-device-token> \
-  registry.homelab.teran.dev/<owner>/mi-exporter:latest
+  ghcr.io/teran/mi-exporter:latest
 ```
 
 Check it:

@@ -26,7 +26,7 @@ empty :=
 space := $(empty) $(empty)
 
 # Container image ref (server class). In CI this is supplied via variables.
-IMAGE ?= registry.homelab.teran.dev/teran/mi-exporter
+IMAGE ?= ghcr.io/teran/mi-exporter
 
 # `make container-image push=true` -> add --push (needs IMAGE + registry creds).
 PUSH ?= false

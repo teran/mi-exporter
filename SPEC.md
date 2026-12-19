@@ -60,13 +60,12 @@ duplicates their definitions.
   Makefile provides the R07 interface: `build`, `test`, `lint`, `mutation`,
   `container-image` (`push=true` to build+push), parameterized by
   `APP_CLASS=server`.
-- **Container registry**: the image is published to the homelab **Harbor**
-  registry (`registry.homelab.teran.dev`), from which the deployment
-  (ansible-labs `docker.containers`) pulls it. The registry is expressed in CI
-  as a **variable / secret** (`IMAGE_REGISTRY`, `IMAGE_REPO`, registry
-  credentials via provider secret), never as a hardcoded literal secret
-  (R08/N54). Publishing to the registry is an external publication, permitted
-  by N36.
+- **Container registry**: the image is published to **GitHub Container
+  Registry** (`ghcr.io/teran/mi-exporter`), from which the deployment pulls it.
+  The registry is expressed in CI as a **variable / secret** (`IMAGE_REGISTRY`,
+  `IMAGE_REPO`, registry credentials via provider secret), never as a hardcoded
+  literal secret (R08/N54). Publishing to the registry is an external
+  publication, permitted by N36.
 
 ### Documented exception — build inside the Dockerfile (C06/N55)
 
@@ -380,7 +379,7 @@ own MIoT properties onto the same gauge-family naming.
     `pytest-xdist` (C01/C04PY). Hermetic (T03) — miIO device mocked.
   - **mutation** — `mutmut` as a **hard gate** (C02/C08PY).
   - **build** — build the project; **container image** built from the builder
-    stage (documented C06 exception) and published to Harbor on release.
+    stage (documented C06 exception) and published to GHCR on release.
   - **release** — image publish (`make container-image push=true`) on `master`
     push and `v*` tag, plus git release artifacts (B01/B02).
 - **Portability (R08)**: no literal hostnames/registry/secrets in CI — registry
