@@ -21,15 +21,18 @@ from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
-from http.server import ThreadingHTTPServer
+from http.server import HTTPStatus, ThreadingHTTPServer
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import pytest
 from prometheus_client import CollectorRegistry, generate_latest
 
-from mi_exporter.device import DeviceError, DeviceReading, MiDevice
+from mi_exporter import device as device_module
+from mi_exporter.device import DeviceError, DeviceReading, MiDevice, all_metric_names
 from mi_exporter.poller import Poller, PollerManager
 from mi_exporter.server import (
+    _GAUGE_ATTRS,  # ruff: ignore[import-private-name] - test asserts the internal gauge registry
     DeviceCollector,
     make_internal_handler,
     make_metrics_handler,
@@ -51,24 +54,48 @@ SPEC_METRICS = {
     "mi_exporter_use_time_hours",
 }
 
+# Device-gauge sample values shared by the fixture and the assertions.
+UP = 1.0
+DOWN = 0.0
+TEMP_COLLECTOR_C = 23.5
+HUMIDITY_COLLECTOR_PCT = 41.0
+PM25_COLLECTOR_UGM3 = 12.0
+FILTER_USED_COLLECTOR_HOURS = 120.5
+MOTOR_COLLECTOR_RPM = 650.0
+AQI_STATE = 1.0
+TEMP_LIVING_C = 22.0
+TEMP_BEDROOM_C = 19.0
+HUMIDITY_LIVING_PCT = 40.0
+HUMIDITY_BEDROOM_PCT = 35.0
+HUMIDITY_METRICS_PCT = 44.0
+TEMP_SCRAPE_C = 18.0
+GAUGE_ATTRS_COUNT = 11
+TWO_REQUESTS = 2.0
+
 
 class FakeDevice:
+    """Records every read; can be configured to succeed or fail."""
+
     def __init__(self):
+        """Reset the read state."""
         self.read_calls = 0
         self._reading = DeviceReading(temperature_celsius=20.0)
         self._error: Exception | None = None
 
     def succeed(self, reading: DeviceReading | None = None) -> FakeDevice:
+        """Clear any error and optionally set the reading to return."""
         self._error = None
         if reading is not None:
             self._reading = reading
         return self
 
     def fail(self) -> FakeDevice:
+        """Configure the device to raise on the next read."""
         self._error = DeviceError("offline")
         return self
 
     def read(self) -> DeviceReading:
+        """Record a read and return the reading or raise the configured error."""
         self.read_calls += 1
         if self._error is not None:
             raise self._error
@@ -161,7 +188,7 @@ def sample_values(text: str) -> dict[tuple[str, str], float]:
     out: dict[tuple[str, str], float] = {}
     for ln in metric_lines(text):
         name, labels, value = parse_sample(ln)
-        out[(name, labels.get("device", ""))] = value
+        out[name, labels.get("device", "")] = value
     return out
 
 
@@ -195,18 +222,22 @@ def _full_reading() -> DeviceReading:
 # DeviceCollector exposes the SPEC §9 surface (native exposition, device label)
 # --------------------------------------------------------------------------
 class TestDeviceCollector:
-    def test_registers_all_spec_metrics_with_device_label(self, registry):
+    """The DeviceCollector exposes the SPEC §9 surface with a device label."""
+
+    @staticmethod
+    def test_registers_all_spec_metrics_with_device_label(registry):
+        """All SPEC §9 metrics are registered with the device label."""
         mgr = make_manager(
             (
                 "living",
                 FakeDevice().succeed(
                     DeviceReading(
-                        temperature_celsius=23.5,
-                        humidity_percent=41,
-                        pm25_density_ugm3=12,
+                        temperature_celsius=TEMP_COLLECTOR_C,
+                        humidity_percent=HUMIDITY_COLLECTOR_PCT,
+                        pm25_density_ugm3=PM25_COLLECTOR_UGM3,
                         filter_life_percent=87,
-                        filter_used_hours=120.5,
-                        motor_speed_rpm=650,
+                        filter_used_hours=FILTER_USED_COLLECTOR_HOURS,
+                        motor_speed_rpm=MOTOR_COLLECTOR_RPM,
                         aqi_state=1,
                         power=1,
                         mode=2,
@@ -222,33 +253,40 @@ class TestDeviceCollector:
         names = {parse_sample(ln)[0] for ln in metric_lines(text)}
         assert names >= SPEC_METRICS
 
-        assert get_value(registry, "mi_exporter_up", labels={"device": "living"}) == 1.0
-        assert (
-            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "living"})
-            == 23.5
+        assert get_value(registry, "mi_exporter_up", labels={"device": "living"}) == pytest.approx(
+            UP
         )
-        assert (
-            get_value(registry, "mi_exporter_humidity_percent", labels={"device": "living"}) == 41.0
+        assert get_value(
+            registry, "mi_exporter_temperature_celsius", labels={"device": "living"}
+        ) == pytest.approx(TEMP_COLLECTOR_C)
+        assert get_value(
+            registry, "mi_exporter_humidity_percent", labels={"device": "living"}
+        ) == pytest.approx(HUMIDITY_COLLECTOR_PCT)
+        assert get_value(
+            registry, "mi_exporter_pm25_density_ugm3", labels={"device": "living"}
+        ) == pytest.approx(PM25_COLLECTOR_UGM3)
+        assert get_value(
+            registry, "mi_exporter_filter_used_hours", labels={"device": "living"}
+        ) == pytest.approx(FILTER_USED_COLLECTOR_HOURS)
+        assert get_value(
+            registry, "mi_exporter_motor_speed_rpm", labels={"device": "living"}
+        ) == pytest.approx(MOTOR_COLLECTOR_RPM)
+        assert get_value(registry, "mi_exporter_aqi_state", labels={"device": "living"}) == (
+            pytest.approx(AQI_STATE)
         )
-        assert (
-            get_value(registry, "mi_exporter_pm25_density_ugm3", labels={"device": "living"})
-            == 12.0
-        )
-        assert (
-            get_value(registry, "mi_exporter_filter_used_hours", labels={"device": "living"})
-            == 120.5
-        )
-        assert (
-            get_value(registry, "mi_exporter_motor_speed_rpm", labels={"device": "living"}) == 650.0
-        )
-        assert get_value(registry, "mi_exporter_aqi_state", labels={"device": "living"}) == 1.0
 
-    def test_up_zero_when_poll_failed(self, registry):
+    @staticmethod
+    def test_up_zero_when_poll_failed(registry):
+        """A failed poll exposes up=0 for that device."""
         mgr = make_manager(("bedroom", FakeDevice().fail()))
         register_metrics(mgr, registry=registry)
-        assert get_value(registry, "mi_exporter_up", labels={"device": "bedroom"}) == 0.0
+        assert get_value(registry, "mi_exporter_up", labels={"device": "bedroom"}) == pytest.approx(
+            DOWN
+        )
 
-    def test_metric_families_have_help_text(self, registry):
+    @staticmethod
+    def test_metric_families_have_help_text(registry):
+        """Metric families carry HELP and TYPE lines."""
         mgr = make_manager(("living", FakeDevice().succeed(_full_reading())))
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
@@ -258,9 +296,11 @@ class TestDeviceCollector:
         ) in text
         assert "# TYPE mi_exporter_temperature_celsius gauge" in text
 
-    def test_none_metric_is_absent(self, registry):
+    @staticmethod
+    def test_none_metric_is_absent(registry):
+        """A None property emits no sample at all (not 0.0)."""
         mgr = make_manager(
-            ("living", FakeDevice().succeed(DeviceReading(temperature_celsius=22.0)))
+            ("living", FakeDevice().succeed(DeviceReading(temperature_celsius=TEMP_LIVING_C)))
         )
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
@@ -268,28 +308,34 @@ class TestDeviceCollector:
         # A None property emits NO sample at all (not 0.0).
         assert ("mi_exporter_pm25_density_ugm3", "living") not in vals
         # A present property still renders.
-        assert vals[("mi_exporter_temperature_celsius", "living")] == 22.0
+        assert vals["mi_exporter_temperature_celsius", "living"] == pytest.approx(TEMP_LIVING_C)
 
-    def test_up_device_omits_only_none_property(self, registry):
+    @staticmethod
+    def test_up_device_omits_only_none_property(registry):
+        """An up device omits only its None properties."""
         mgr = make_manager(
             (
                 "living",
-                FakeDevice().succeed(DeviceReading(temperature_celsius=22.0, humidity_percent=40)),
+                FakeDevice().succeed(
+                    DeviceReading(temperature_celsius=TEMP_LIVING_C, humidity_percent=40)
+                ),
             )
         )
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
         vals = sample_values(text)
         # Present properties are kept...
-        assert vals[("mi_exporter_temperature_celsius", "living")] == 22.0
-        assert vals[("mi_exporter_humidity_percent", "living")] == 40.0
+        assert vals["mi_exporter_temperature_celsius", "living"] == pytest.approx(TEMP_LIVING_C)
+        assert vals["mi_exporter_humidity_percent", "living"] == pytest.approx(HUMIDITY_LIVING_PCT)
         # ...None properties are omitted (not zeroed)...
         assert ("mi_exporter_pm25_density_ugm3", "living") not in vals
         assert ("mi_exporter_filter_life_percent", "living") not in vals
         # ...and the availability signal is still emitted.
-        assert vals[("mi_exporter_up", "living")] == 1.0
+        assert vals["mi_exporter_up", "living"] == pytest.approx(UP)
 
-    def test_enum_metrics_have_legend_help(self, registry):
+    @staticmethod
+    def test_enum_metrics_have_legend_help(registry):
+        """Enum metrics carry legend help text."""
         mgr = make_manager(
             (
                 "living",
@@ -310,7 +356,9 @@ class TestDeviceCollector:
         # Non-enum keeps the generic help (omitted-when-unavailable).
         assert "# HELP mi_exporter_temperature_celsius" in text
 
-    def test_every_gauge_carries_device_label(self, registry):
+    @staticmethod
+    def test_every_gauge_carries_device_label(registry):
+        """Every emitted sample carries the device label."""
         mgr = make_manager(("x", FakeDevice().succeed(_full_reading())))
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
@@ -320,79 +368,93 @@ class TestDeviceCollector:
             assert '{device="x"}' in ln, f"missing device label on: {ln}"
         assert labeled >= SPEC_METRICS
 
-    def test_unmapped_model_exposes_only_up(self, registry):
+    @staticmethod
+    def test_unmapped_model_exposes_only_up(registry):
+        """An unmapped device exposes availability only — no property samples."""
         # An unmapped device produces an empty reading (all None); the collector
         # must expose availability only — no property gauge samples.
         mgr = make_manager(("feeder", FakeDevice().succeed(DeviceReading())))
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
         vals = sample_values(text)
-        assert vals[("mi_exporter_up", "feeder")] == 1.0
+        assert vals["mi_exporter_up", "feeder"] == pytest.approx(UP)
         for name in SPEC_METRICS - {"mi_exporter_up"}:
             assert (name, "feeder") not in vals, f"unexpected property sample {name}"
 
-    def test_mb3_device_still_exposes_all_gauges(self, registry):
+    @staticmethod
+    def test_mb3_device_still_exposes_all_gauges(registry):
+        """An mb3 device exposes every gauge."""
         mgr = make_manager(("purifier", FakeDevice().succeed(_full_reading())))
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
         names = {parse_sample(ln)[0] for ln in metric_lines(text)}
         assert names >= SPEC_METRICS
 
-    def test_gauge_attrs_derived_from_all_metric_names(self):
-        from mi_exporter.device import all_metric_names
-        from mi_exporter.server import _GAUGE_ATTRS
-
+    @staticmethod
+    def test_gauge_attrs_derived_from_all_metric_names():
+        """The internal gauge attrs match every metric name."""
         assert {attr for _, attr in _GAUGE_ATTRS} == set(all_metric_names())
-        assert len(_GAUGE_ATTRS) == 11
+        assert len(_GAUGE_ATTRS) == GAUGE_ATTRS_COUNT
 
 
 # --------------------------------------------------------------------------
 # Multi-device
 # --------------------------------------------------------------------------
 class TestMultiDevice:
-    def test_two_devices_distinct_values_both_present(self, registry):
+    """Two devices with distinct values; a failure only zeroes its own up."""
+
+    @staticmethod
+    def test_two_devices_distinct_values_both_present(registry):
+        """Two devices expose their distinct values, both present."""
         mgr = make_manager(
             (
                 "living",
-                FakeDevice().succeed(DeviceReading(temperature_celsius=22.0, humidity_percent=40)),
+                FakeDevice().succeed(
+                    DeviceReading(temperature_celsius=TEMP_LIVING_C, humidity_percent=40)
+                ),
             ),
             (
                 "bedroom",
-                FakeDevice().succeed(DeviceReading(temperature_celsius=19.0, humidity_percent=35)),
+                FakeDevice().succeed(
+                    DeviceReading(temperature_celsius=TEMP_BEDROOM_C, humidity_percent=35)
+                ),
             ),
         )
         register_metrics(mgr, registry=registry)
-        assert get_value(registry, "mi_exporter_up", labels={"device": "living"}) == 1.0
-        assert get_value(registry, "mi_exporter_up", labels={"device": "bedroom"}) == 1.0
-        assert (
-            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "living"})
-            == 22.0
+        assert get_value(registry, "mi_exporter_up", labels={"device": "living"}) == pytest.approx(
+            UP
         )
-        assert (
-            get_value(registry, "mi_exporter_temperature_celsius", labels={"device": "bedroom"})
-            == 19.0
+        assert get_value(registry, "mi_exporter_up", labels={"device": "bedroom"}) == pytest.approx(
+            UP
         )
-        assert (
-            get_value(registry, "mi_exporter_humidity_percent", labels={"device": "living"}) == 40.0
-        )
-        assert (
-            get_value(registry, "mi_exporter_humidity_percent", labels={"device": "bedroom"})
-            == 35.0
-        )
+        assert get_value(
+            registry, "mi_exporter_temperature_celsius", labels={"device": "living"}
+        ) == pytest.approx(TEMP_LIVING_C)
+        assert get_value(
+            registry, "mi_exporter_temperature_celsius", labels={"device": "bedroom"}
+        ) == pytest.approx(TEMP_BEDROOM_C)
+        assert get_value(
+            registry, "mi_exporter_humidity_percent", labels={"device": "living"}
+        ) == pytest.approx(HUMIDITY_LIVING_PCT)
+        assert get_value(
+            registry, "mi_exporter_humidity_percent", labels={"device": "bedroom"}
+        ) == pytest.approx(HUMIDITY_BEDROOM_PCT)
 
-    def test_one_failing_only_its_up_is_zero(self, registry):
+    @staticmethod
+    def test_one_failing_only_its_up_is_zero(registry):
+        """A failing device only zeroes its own up and omits its gauges."""
         mgr = make_manager(
-            ("living", FakeDevice().succeed(DeviceReading(temperature_celsius=22.0))),
+            ("living", FakeDevice().succeed(DeviceReading(temperature_celsius=TEMP_LIVING_C))),
             ("bedroom", FakeDevice().fail()),
         )
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
         vals = sample_values(text)
         # Healthy device: full data.
-        assert vals[("mi_exporter_up", "living")] == 1.0
-        assert vals[("mi_exporter_temperature_celsius", "living")] == 22.0
+        assert vals["mi_exporter_up", "living"] == pytest.approx(UP)
+        assert vals["mi_exporter_temperature_celsius", "living"] == pytest.approx(TEMP_LIVING_C)
         # Failing device emits ONLY its availability signal as 0.0...
-        assert vals[("mi_exporter_up", "bedroom")] == 0.0
+        assert vals["mi_exporter_up", "bedroom"] == pytest.approx(DOWN)
         # ...and NO property gauges at all (omitted, not zeroed).
         assert ("mi_exporter_temperature_celsius", "bedroom") not in vals
 
@@ -401,11 +463,17 @@ class TestMultiDevice:
 # /metrics served via native exposition (no hand-written handler)
 # --------------------------------------------------------------------------
 class TestMetricsEndpoint:
-    def test_metrics_endpoint_serves_gauges(self, registry):
+    """The /metrics endpoint serves gauges via native exposition."""
+
+    @staticmethod
+    def test_metrics_endpoint_serves_gauges(registry):
+        """GET /metrics serves the device gauges as text/plain."""
         mgr = make_manager(
             (
                 "living",
-                FakeDevice().succeed(DeviceReading(temperature_celsius=22.0, humidity_percent=44)),
+                FakeDevice().succeed(
+                    DeviceReading(temperature_celsius=TEMP_LIVING_C, humidity_percent=44)
+                ),
             )
         )
         register_metrics(mgr, registry=registry)
@@ -414,14 +482,16 @@ class TestMetricsEndpoint:
         with serve(handler) as base:
             status, text, headers = body(f"{base}/metrics")
 
-        assert status == 200
+        assert status == HTTPStatus.OK
         assert headers["Content-Type"].startswith("text/plain")
         vals = sample_values(text)
-        assert vals[("mi_exporter_up", "living")] == 1.0
-        assert vals[("mi_exporter_temperature_celsius", "living")] == 22.0
-        assert vals[("mi_exporter_humidity_percent", "living")] == 44.0
+        assert vals["mi_exporter_up", "living"] == pytest.approx(UP)
+        assert vals["mi_exporter_temperature_celsius", "living"] == pytest.approx(TEMP_LIVING_C)
+        assert vals["mi_exporter_humidity_percent", "living"] == pytest.approx(HUMIDITY_METRICS_PCT)
 
-    def test_metrics_returns_404_for_unknown_path(self, registry):
+    @staticmethod
+    def test_metrics_returns_404_for_unknown_path(registry):
+        """GET /metrics returns 404 for an unknown path."""
         mgr = make_manager(("living", FakeDevice().succeed()))
         register_metrics(mgr, registry=registry)
         handler = make_metrics_handler(registry)
@@ -437,8 +507,12 @@ class TestMetricsEndpoint:
 # Scrape never blocks on / touches the device (A02)
 # --------------------------------------------------------------------------
 class TestScrapeDoesNotBlock:
-    def test_scrape_reads_cache_not_device(self, registry):
-        device = FakeDevice().succeed(DeviceReading(temperature_celsius=18.0))
+    """A scrape reads the cache and never touches the device (A02)."""
+
+    @staticmethod
+    def test_scrape_reads_cache_not_device(registry):
+        """Serving /metrics does not cause any further device reads."""
+        device = FakeDevice().succeed(DeviceReading(temperature_celsius=TEMP_SCRAPE_C))
         mgr = make_manager(("living", device))
         before = device.read_calls
         register_metrics(mgr, registry=registry)
@@ -447,7 +521,9 @@ class TestScrapeDoesNotBlock:
         with serve(handler) as base:
             for _ in range(3):
                 _, text, _ = body(f"{base}/metrics")
-                assert sample_values(text)[("mi_exporter_temperature_celsius", "living")] == 18.0
+                assert sample_values(text)[
+                    "mi_exporter_temperature_celsius", "living"
+                ] == pytest.approx(TEMP_SCRAPE_C)
 
         # Serving /metrics must not have caused any further device reads.
         assert device.read_calls == before
@@ -457,15 +533,21 @@ class TestScrapeDoesNotBlock:
 # Internal probes: /healthz, /readyz
 # --------------------------------------------------------------------------
 class TestInternalEndpoints:
-    def test_healthz_ok(self):
+    """The /healthz and /readyz probes."""
+
+    @staticmethod
+    def test_healthz_ok():
+        """GET /healthz returns 200 with ``ok``."""
         mgr = make_manager(("a", FakeDevice().succeed()))
         handler = make_internal_handler(mgr)
         with serve(handler) as base:
             status, text, _ = body(f"{base}/healthz")
-        assert status == 200
+        assert status == HTTPStatus.OK
         assert text == "ok"
 
-    def test_readyz_ok_when_all_up(self):
+    @staticmethod
+    def test_readyz_ok_when_all_up():
+        """GET /readyz returns 200 when every device is up."""
         mgr = make_manager(
             ("a", FakeDevice().succeed()),
             ("b", FakeDevice().succeed()),
@@ -473,9 +555,11 @@ class TestInternalEndpoints:
         handler = make_internal_handler(mgr)
         with serve(handler) as base:
             status, _, _ = body(f"{base}/readyz")
-        assert status == 200
+        assert status == HTTPStatus.OK
 
-    def test_readyz_503_when_any_down(self):
+    @staticmethod
+    def test_readyz_503_when_any_down():
+        """GET /readyz returns 503 when any device is down."""
         mgr = make_manager(
             ("a", FakeDevice().succeed()),
             ("b", FakeDevice().fail()),
@@ -488,7 +572,9 @@ class TestInternalEndpoints:
             except Exception as exc:
                 assert "503" in str(exc)
 
-    def test_readyz_503_when_down(self):
+    @staticmethod
+    def test_readyz_503_when_down():
+        """GET /readyz returns 503 when the device is down."""
         mgr = make_manager(("a", FakeDevice().fail()))
         handler = make_internal_handler(mgr)
         with serve(handler) as base:
@@ -498,7 +584,9 @@ class TestInternalEndpoints:
             except Exception as exc:
                 assert "503" in str(exc)
 
-    def test_internal_404_for_unknown_path(self):
+    @staticmethod
+    def test_internal_404_for_unknown_path():
+        """An unknown internal path returns 404."""
         mgr = make_manager(("a", FakeDevice().succeed()))
         handler = make_internal_handler(mgr)
         with serve(handler) as base:
@@ -513,7 +601,11 @@ class TestInternalEndpoints:
 # register_metrics returns a Collector (custom Collector contract)
 # --------------------------------------------------------------------------
 class TestRegistration:
-    def test_register_metrics_returns_device_collector(self, registry):
+    """``register_metrics`` returns a device collector."""
+
+    @staticmethod
+    def test_register_metrics_returns_device_collector(registry):
+        """``register_metrics`` returns a ``DeviceCollector``."""
         mgr = make_manager(("a", FakeDevice().succeed()))
         collector = register_metrics(mgr, registry=registry)
         assert isinstance(collector, DeviceCollector)
@@ -523,9 +615,11 @@ class TestRegistration:
 # Unmapped model end-to-end: MiDevice -> Poller -> exposition (SPEC §9)
 # --------------------------------------------------------------------------
 class TestUnmappedModelEndToEnd:
-    def test_unmapped_model_exposes_only_up_through_full_path(self, registry, monkeypatch):
-        import mi_exporter.device as device_module
+    """Unmapped model end-to-end exposes availability only (SPEC §9)."""
 
+    @staticmethod
+    def test_unmapped_model_exposes_only_up_through_full_path(registry, monkeypatch):
+        """A full MiDevice->Poller path for an unmapped model exposes only up."""
         # miio is the network boundary; stub it so construction is hermetic.
         monkeypatch.setattr(device_module, "AirPurifierMiot", lambda *a, **k: object())
 
@@ -534,6 +628,102 @@ class TestUnmappedModelEndToEnd:
         register_metrics(mgr, registry=registry)
         text = generate_latest(registry).decode("utf-8")
         vals = sample_values(text)
-        assert vals[("mi_exporter_up", "feeder")] == 1.0
+        assert vals["mi_exporter_up", "feeder"] == pytest.approx(UP)
         for name in SPEC_METRICS - {"mi_exporter_up"}:
             assert (name, "feeder") not in vals
+
+
+# --------------------------------------------------------------------------
+# HTTP request metrics (SPEC O02): mi_exporter_http_requests_total +
+# mi_exporter_http_request_duration_seconds, bound to the /metrics registry
+# --------------------------------------------------------------------------
+class TestHttpRequestMetrics:
+    """HTTP request metrics are counted and timed (SPEC O02)."""
+
+    @staticmethod
+    def test_present_with_method_and_path_labels(registry):
+        """HTTP metrics are present with method and path labels."""
+        mgr = make_manager(
+            ("living", FakeDevice().succeed(DeviceReading(temperature_celsius=TEMP_LIVING_C)))
+        )
+        register_metrics(mgr, registry=registry)
+        handler = make_metrics_handler(registry)
+        with serve(handler) as base:
+            status, _, _ = body(f"{base}/metrics")
+        assert status == HTTPStatus.OK
+        assert get_value(
+            registry, "mi_exporter_http_requests_total", {"method": "GET", "path": "/metrics"}
+        ) == pytest.approx(1.0)
+        assert get_value(
+            registry,
+            "mi_exporter_http_request_duration_seconds_count",
+            {"method": "GET", "path": "/metrics"},
+        ) == pytest.approx(1.0)
+        assert (
+            get_value(
+                registry,
+                "mi_exporter_http_request_duration_seconds_sum",
+                {"method": "GET", "path": "/metrics"},
+            )
+            >= 0.0
+        )
+
+    @staticmethod
+    def test_counter_increments_per_request(registry):
+        """The request counter increments once per request."""
+        mgr = make_manager(("a", FakeDevice().succeed()))
+        register_metrics(mgr, registry=registry)
+        handler = make_metrics_handler(registry)
+        with serve(handler) as base:
+            body(f"{base}/metrics")
+            body(f"{base}/metrics")
+        assert get_value(
+            registry, "mi_exporter_http_requests_total", {"method": "GET", "path": "/metrics"}
+        ) == pytest.approx(TWO_REQUESTS)
+
+    @staticmethod
+    def test_404_is_counted_and_timed(registry):
+        """A 404 response is still counted and timed."""
+        mgr = make_manager(("a", FakeDevice().succeed()))
+        register_metrics(mgr, registry=registry)
+        handler = make_metrics_handler(registry)
+        with serve(handler) as base:
+            with pytest.raises(HTTPError) as exc:
+                body(f"{base}/nope")
+            assert exc.value.code == HTTPStatus.NOT_FOUND
+        assert get_value(
+            registry, "mi_exporter_http_requests_total", {"method": "GET", "path": "/nope"}
+        ) == pytest.approx(1.0)
+        assert get_value(
+            registry,
+            "mi_exporter_http_request_duration_seconds_count",
+            {"method": "GET", "path": "/nope"},
+        ) == pytest.approx(1.0)
+
+    @staticmethod
+    def test_coexists_with_device_gauges(registry):
+        """HTTP metrics coexist with the device gauges."""
+        mgr = make_manager(
+            ("living", FakeDevice().succeed(DeviceReading(temperature_celsius=TEMP_LIVING_C)))
+        )
+        register_metrics(mgr, registry=registry)
+        handler = make_metrics_handler(registry)
+        with serve(handler) as base:
+            _, text, _ = body(f"{base}/metrics")
+        assert 'mi_exporter_up{device="living"} 1.0' in text
+        assert "mi_exporter_http_requests_total" in text
+        assert get_value(
+            registry, "mi_exporter_temperature_celsius", {"device": "living"}
+        ) == pytest.approx(TEMP_LIVING_C)
+
+    @staticmethod
+    def test_lazily_bound_to_handler_registry(registry):
+        """HTTP metrics are registered only when a handler is created."""
+        # HTTP metrics are registered only when a handler is created on the registry.
+        mgr = make_manager(("a", FakeDevice().succeed()))
+        register_metrics(mgr, registry=registry)
+        before = generate_latest(registry).decode()
+        assert "mi_exporter_http_requests_total" not in before
+        make_metrics_handler(registry)
+        after = generate_latest(registry).decode()
+        assert "mi_exporter_http_requests_total" in after

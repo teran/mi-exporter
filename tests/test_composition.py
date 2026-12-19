@@ -11,40 +11,51 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from http.server import HTTPStatus
+from urllib.request import urlopen
 
 import pytest
 from prometheus_client import CollectorRegistry
 
 from mi_exporter import config as config_module
+from mi_exporter import device as device_module
 from mi_exporter import server as server_module
 from mi_exporter.config import Config, DeviceSpec
 from mi_exporter.device import DeviceError, DeviceReading, MiDevice
 from mi_exporter.poller import Poller, PollerManager
 from mi_exporter.server import (
-    _parse_addr,
-    _serve,
-    _setup_logging,
+    _parse_addr,  # ruff: ignore[import-private-name] - test of internal addr parsing
+    _serve,  # ruff: ignore[import-private-name] - test of internal serve wiring
+    _setup_logging,  # ruff: ignore[import-private-name] - test of internal logging setup
     create_internal_server,
     create_metrics_server,
     main,
 )
 
+DEFENSIVE_TEMP_C = 22.5
+
 
 class FakeDevice:
+    """Records every read; can be configured to succeed or fail."""
+
     def __init__(self) -> None:
+        """Reset the read state."""
         self.read_calls = 0
         self._reading = DeviceReading(temperature_celsius=21.0)
         self._error: DeviceError | None = None
 
     def succeed(self) -> FakeDevice:
+        """Clear any error."""
         self._error = None
         return self
 
     def fail(self) -> FakeDevice:
+        """Configure the device to raise on the next read."""
         self._error = DeviceError("offline")
         return self
 
     def read(self) -> DeviceReading:
+        """Record a read and return the reading or raise the configured error."""
         self.read_calls += 1
         if self._error is not None:
             raise self._error
@@ -55,6 +66,8 @@ class FakeDevice:
 # _parse_addr
 # --------------------------------------------------------------------------
 class TestParseAddr:
+    """``_parse_addr`` maps an address string to host/port."""
+
     @pytest.mark.parametrize(
         ("addr", "expected"),
         [
@@ -63,7 +76,9 @@ class TestParseAddr:
             ("0.0.0.0:9000", ("0.0.0.0", 9000)),
         ],
     )
-    def test_parse_addr(self, addr, expected):
+    @staticmethod
+    def test_parse_addr(addr, expected):
+        """``_parse_addr`` parses the address string."""
         assert _parse_addr(addr) == expected
 
 
@@ -71,13 +86,19 @@ class TestParseAddr:
 # _setup_logging (L04: text and json)
 # --------------------------------------------------------------------------
 class TestSetupLogging:
-    def test_setup_logging_text(self):
+    """``_setup_logging`` configures text and JSON logging (L04)."""
+
+    @staticmethod
+    def test_setup_logging_text():
+        """Text logging sets the root level and adds a handler."""
         _setup_logging("debug", "text")
         root = logging.getLogger()
         assert root.level == logging.DEBUG
         assert root.handlers
 
-    def test_setup_logging_json(self):
+    @staticmethod
+    def test_setup_logging_json():
+        """JSON logging uses a ``JsonFormatter``."""
         _setup_logging("info", "json")
         root = logging.getLogger()
         assert root.level == logging.INFO
@@ -90,7 +111,10 @@ class TestSetupLogging:
 # create_*_server
 # --------------------------------------------------------------------------
 class TestCreateServers:
+    """``create_metrics_server`` / ``create_internal_server`` serve requests."""
+
     def test_create_metrics_server_serves(self):
+        """The metrics server serves ``/metrics``."""
         device = FakeDevice().succeed()
         poller = Poller(device, interval_s=1.0)
         poller.poll_once()
@@ -103,7 +127,7 @@ class TestCreateServers:
         try:
             host, port = srv.server_address
             status, body = self._get(f"http://{host}:{port}/metrics")
-            assert status == 200
+            assert status == HTTPStatus.OK
             assert b'mi_exporter_up{device=""} 1.0' in body
         finally:
             srv.shutdown()
@@ -111,6 +135,7 @@ class TestCreateServers:
             thread.join(timeout=2)
 
     def test_create_internal_server_serves(self):
+        """The internal server serves ``/healthz``."""
         device = FakeDevice().succeed()
         poller = Poller(device, interval_s=1.0)
         poller.poll_once()
@@ -121,7 +146,7 @@ class TestCreateServers:
         try:
             host, port = srv.server_address
             status, body = self._get(f"http://{host}:{port}/healthz")
-            assert status == 200
+            assert status == HTTPStatus.OK
             assert body == b"ok"
         finally:
             srv.shutdown()
@@ -130,8 +155,7 @@ class TestCreateServers:
 
     @staticmethod
     def _get(url: str) -> tuple[int, bytes]:
-        from urllib.request import urlopen
-
+        """GET ``url`` and return (status, body)."""
         with urlopen(url) as resp:
             return resp.status, resp.read()
 
@@ -140,7 +164,11 @@ class TestCreateServers:
 # _serve
 # --------------------------------------------------------------------------
 class TestServe:
-    def test_serve_runs_both_servers(self):
+    """``_serve`` runs both servers until shutdown."""
+
+    @staticmethod
+    def test_serve_runs_both_servers():
+        """``_serve`` serves both servers and returns after shutdown."""
         device = FakeDevice().succeed()
         poller = Poller(device, interval_s=1.0)
         mgr = PollerManager([poller])
@@ -162,11 +190,18 @@ class TestServe:
 # main() composition root
 # --------------------------------------------------------------------------
 class TestMain:
-    def test_main_wires_components(self, monkeypatch):
+    """``main`` wires the components together."""
+
+    @staticmethod
+    def test_main_wires_components(monkeypatch):
+        """``main`` registers, creates, and serves the components."""
         calls: list[str] = []
 
         class FakeServer:
-            def server_close(self) -> None:
+            """A minimal stand-in for the HTTPServer type."""
+
+            @staticmethod
+            def server_close() -> None:
                 calls.append("server_close")
 
         cfg = Config(
@@ -208,7 +243,11 @@ class TestMain:
 # Poller background loop (start/stop)
 # --------------------------------------------------------------------------
 class TestPollerLifecycle:
-    def test_start_stop_runs_background_loop(self):
+    """The poller background loop starts and stops cleanly."""
+
+    @staticmethod
+    def test_start_stop_runs_background_loop():
+        """Starting runs the loop and stopping halts it."""
         device = FakeDevice().succeed()
         poller = Poller(device, interval_s=0.01)
         poller.start()
@@ -220,7 +259,9 @@ class TestPollerLifecycle:
         time.sleep(0.03)
         assert device.read_calls == calls_after  # stopped
 
-    def test_start_is_idempotent(self):
+    @staticmethod
+    def test_start_is_idempotent():
+        """Starting an already-started poller is a no-op."""
         device = FakeDevice().succeed()
         poller = Poller(device, interval_s=0.01)
         poller.start()
@@ -235,11 +276,11 @@ class TestPollerLifecycle:
 # --------------------------------------------------------------------------
 def _make_device(monkeypatch, values):
     """Patch ``device_module.AirPurifierMiot`` and return (device, holder)."""
-    import mi_exporter.device as device_module
-
     holder: dict = {}
 
     class Fake:
+        """Fake client returning the configured values."""
+
         def __init__(self, ip, token, timeout, **kwargs):
             self._values = values
 
@@ -256,21 +297,29 @@ def _make_device(monkeypatch, values):
 
 
 class TestMiDeviceDefensive:
-    def test_non_list_response_is_tolerated(self, monkeypatch):
+    """Defensive ``MiDevice.read`` branches (S17/S25)."""
+
+    @staticmethod
+    def test_non_list_response_is_tolerated(monkeypatch):
+        """A non-list response is tolerated."""
         dev, _ = _make_device(monkeypatch, {"not": "a list"})
         reading = dev.read()
         assert reading.temperature_celsius is None
         assert reading.use_time_hours is None
 
-    def test_non_dict_items_and_null_values_tolerated(self, monkeypatch):
+    @staticmethod
+    def test_non_dict_items_and_null_values_tolerated(monkeypatch):
+        """Non-dict items and null values are tolerated."""
         dev, _ = _make_device(
             monkeypatch,
-            ["garbage", {"siid": 3, "piid": 8, "value": 22.5}, None],
+            ["garbage", {"siid": 3, "piid": 8, "value": DEFENSIVE_TEMP_C}, None],
         )
         reading = dev.read()
-        assert reading.temperature_celsius == 22.5
+        assert reading.temperature_celsius == pytest.approx(DEFENSIVE_TEMP_C)
 
-    def test_bool_and_huge_values_coerced_to_none(self, monkeypatch):
+    @staticmethod
+    def test_bool_and_huge_values_coerced_to_none(monkeypatch):
+        """Bool and huge values are coerced to None."""
         dev, _ = _make_device(
             monkeypatch,
             [
@@ -287,10 +336,16 @@ class TestMiDeviceDefensive:
 # config: token_masked for an empty token, and load from os.environ
 # --------------------------------------------------------------------------
 class TestConfigExtra:
-    def test_token_masked_empty(self):
-        assert DeviceSpec(ip="1.1.1.1", token="").token_masked == ""
+    """Extra config: empty-token masking and os.environ defaults."""
 
-    def test_load_config_uses_environ_defaults(self, monkeypatch):
+    @staticmethod
+    def test_token_masked_empty():
+        """An empty token yields an empty masked token."""
+        assert not DeviceSpec(ip="1.1.1.1", token="").token_masked
+
+    @staticmethod
+    def test_load_config_uses_environ_defaults(monkeypatch):
+        """``load_config`` reads defaults from ``os.environ``."""
         monkeypatch.setenv("XIAOMI_IP", "10.1.2.3")
         monkeypatch.setenv("XIAOMI_TOKEN", "f" * 32)
         cfg = config_module.load_config()

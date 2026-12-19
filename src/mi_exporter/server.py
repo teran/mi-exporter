@@ -13,11 +13,12 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from prometheus_client import generate_latest
+from prometheus_client import Counter, Histogram, generate_latest
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.registry import REGISTRY, Collector, CollectorRegistry
 
@@ -73,9 +74,11 @@ class DeviceCollector(Collector):
     """
 
     def __init__(self, manager: PollerManager) -> None:
+        """Store the poller manager that backs this collector."""
         self._manager = manager
 
     def collect(self) -> Iterable[GaugeMetricFamily]:
+        """Yield the SPEC §9 gauge families for every managed device."""
         up = GaugeMetricFamily(
             "mi_exporter_up",
             "Whether the last device poll succeeded (1) or failed (0).",
@@ -115,27 +118,60 @@ def register_metrics(
 def _parse_addr(addr: str) -> tuple[str, int]:
     """Split a ``host:port`` (or ``:port``) address into a socket pair."""
     if addr.startswith(":"):
-        return ("0.0.0.0", int(addr[1:]))  # noqa: S104 - bind all interfaces by design
+        return ("0.0.0.0", int(addr[1:]))  # ruff: ignore[hardcoded-bind-all-interfaces] by design
     host, _, port = addr.rpartition(":")
-    return (host or "0.0.0.0", int(port))  # noqa: S104 - bind all interfaces by design
+    return (host or "0.0.0.0", int(port))  # ruff: ignore[hardcoded-bind-all-interfaces] by design
 
 
 def make_metrics_handler(registry: CollectorRegistry = REGISTRY) -> type[BaseHTTPRequestHandler]:
-    """Return a handler serving ``/metrics`` via native ``generate_latest``."""
+    """Return a handler serving ``/metrics`` via native ``generate_latest``.
+
+    The returned handler is instrumented with a request counter and a request
+    duration histogram (``mi_exporter_http_requests_total`` /
+    ``mi_exporter_http_request_duration_seconds``, labelled ``method`` and
+    ``path``), both bound to ``registry`` so they appear in the ``/metrics``
+    output. Every served request — success and 404 alike — is counted and timed
+    (SPEC O02).
+    """
+    requests_metric = Counter(
+        "mi_exporter_http_requests_total",
+        "Total HTTP requests served by the /metrics endpoint.",
+        ("method", "path"),
+        registry=registry,
+    )
+    request_duration_metric = Histogram(
+        "mi_exporter_http_request_duration_seconds",
+        "Duration of HTTP requests served by the /metrics endpoint in seconds.",
+        ("method", "path"),
+        registry=registry,
+    )
 
     class MetricsHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            if self.path != "/metrics":
-                self.send_error(404)
-                return
-            body = generate_latest(registry)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        # Bound metrics, attached as class attributes so tests can inspect them.
+        requests = requests_metric
+        request_duration = request_duration_metric
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def do_GET(self) -> None:
+            start = time.perf_counter()
+            try:
+                if self.path != "/metrics":
+                    self.send_error(404)
+                    return
+                body = generate_latest(registry)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            finally:
+                self._record(self.command or "GET", self.path, start)
+
+        def _record(self, method: str, path: str, start: float) -> None:
+            duration = time.perf_counter() - start
+            self.requests.labels(method=method, path=path).inc()
+            self.request_duration.labels(method=method, path=path).observe(duration)
+
+        def log_message(self, _format: str, *args: Any) -> None:  # ruff: ignore[unused-self] override of base handler
             return
 
     return MetricsHandler
@@ -163,7 +199,7 @@ def make_internal_handler(manager: PollerManager) -> type[BaseHTTPRequestHandler
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, _format: str, *args: Any) -> None:  # ruff: ignore[unused-self] override of base handler
             return
 
     return InternalHandler
