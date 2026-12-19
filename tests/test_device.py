@@ -79,6 +79,9 @@ COERCE_INT_VALUE = 5
 COERCE_FLOAT_STR = "12.75"
 COERCE_FLOAT_VALUE = 12.75
 
+FRACTIONAL_TIMEOUT_S = 7.7
+FRACTIONAL_TIMEOUT_INT = 7
+
 
 class FakeAirPurifier:
     """Stand-in for ``miio.AirPurifierMiot``."""
@@ -201,6 +204,17 @@ class TestConstruction:
         """The default timeout is positive."""
         MiDevice(ip="10.0.0.9", token="b" * 32)
         assert fake_airpurifier["instance"].timeout > 0
+
+    @staticmethod
+    def test_timeout_is_converted_to_int(fake_airpurifier):
+        """A fractional timeout is truncated to whole seconds at the miio boundary."""
+        # miio's Device.__init__ types `timeout` as int; MiDevice converts its
+        # `timeout_s: float` before forwarding (keeps the public API float while
+        # satisfying the strict mypy arg-type check).
+        MiDevice(ip="10.0.0.9", token="b" * 32, timeout_s=FRACTIONAL_TIMEOUT_S)
+        inst = fake_airpurifier["instance"]
+        assert inst.timeout == FRACTIONAL_TIMEOUT_INT
+        assert isinstance(inst.timeout, int)
 
     @staticmethod
     def test_construction_passes_baseline_model(fake_airpurifier):

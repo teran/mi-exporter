@@ -13,6 +13,7 @@ become ``None`` instead of crashing, and humidity is clamped to ``[0, 100]``.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -169,7 +170,7 @@ class MiDevice:
         self, ip: str, token: str, model: str = "zhimi.airpurifier.mb3", timeout_s: float = 5.0
     ) -> None:
         """Wrap ``ip``/``token`` in an ``AirPurifierMiot`` client (no network I/O)."""
-        self._client = AirPurifierMiot(ip, token, timeout=timeout_s, model=model)
+        self._client = AirPurifierMiot(ip, token, timeout=int(timeout_s), model=model)
         self._spec = get_model_spec(model)
 
     def read(self) -> DeviceReading:
@@ -185,7 +186,8 @@ class MiDevice:
             return DeviceReading()
         props = [{"siid": siid, "piid": piid} for _, siid, piid in self._spec.property_map]
         try:
-            raw = self._client.get_properties(props, property_getter="get_properties")
+            get_properties: Callable[..., list[Any]] = self._client.get_properties
+            raw = get_properties(props, property_getter="get_properties")
         except (DeviceException, OSError) as exc:
             raise DeviceError(f"failed to read device properties: {exc}") from exc
 
