@@ -72,7 +72,7 @@ lint:
 	@echo ">> mypy"
 	mypy
 	@echo ">> bandit"
-	bandit -q -r src
+	bandit -q -r src -c pyproject.toml
 	@echo ">> uv audit"
 	uv audit
 	@echo ">> import-linter"
