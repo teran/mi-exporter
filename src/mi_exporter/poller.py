@@ -42,14 +42,17 @@ class Cache:
     """A thread-safe holder for the latest :class:`Snapshot`."""
 
     def __init__(self) -> None:
+        """Initialize the cache with an initial ``up=False`` snapshot."""
         self._lock = threading.Lock()
         self._snapshot = Snapshot(up=False)
 
     def update(self, snapshot: Snapshot) -> None:
+        """Atomically replace the latest snapshot under the lock."""
         with self._lock:
             self._snapshot = snapshot
 
     def snapshot(self) -> Snapshot:
+        """Return the latest snapshot (a consistent, whole view)."""
         with self._lock:
             return self._snapshot
 
@@ -69,6 +72,7 @@ class Poller:
         cache: Cache | None = None,
         key: str = "",
     ) -> None:
+        """Store the device, interval, cache, key and background-thread state."""
         self._device = device
         self._interval_s = interval_s
         self._cache = cache if cache is not None else Cache()
@@ -102,6 +106,7 @@ class Poller:
         return snap
 
     def snapshot(self) -> Snapshot:
+        """Return the latest cached snapshot."""
         return self._cache.snapshot()
 
     def start(self) -> None:
@@ -133,6 +138,7 @@ class PollerManager:
     """
 
     def __init__(self, pollers: Iterable[Poller]) -> None:
+        """Store the iterable of pollers as an immutable tuple."""
         self._pollers = tuple(pollers)
 
     def start(self) -> None:
@@ -152,4 +158,4 @@ class PollerManager:
 
     def all_up(self) -> bool:
         """Return True only when every managed poller's latest snapshot is up."""
-        return all(snap.up for _, snap in self.items())
+        return all(poller.snapshot().up for poller in self._pollers)

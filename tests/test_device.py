@@ -61,11 +61,30 @@ EXPECTED_METRICS = {
     "use_time_hours",
 }
 
+# Realistic, well-formed property values (SPEC §9) shared by the fixture and
+# the assertions so the tests read against the same named constants.
+TEMP_C = 23.5
+HUMIDITY_PCT = 41
+PM25_UGM3 = 12
+FILTER_LIFE_PCT = 87
+FILTER_USED_HOURS = 120.5
+MOTOR_SPEED_RPM = 650
+AQI_STATE = 1
+POWER = 1
+MODE = 2
+FAULT = 0
+USE_TIME_HOURS = 98
+
+COERCE_INT_VALUE = 5
+COERCE_FLOAT_STR = "12.75"
+COERCE_FLOAT_VALUE = 12.75
+
 
 class FakeAirPurifier:
     """Stand-in for ``miio.AirPurifierMiot``."""
 
     def __init__(self, ip: str = "", token: str = "", timeout: float = 5.0, **kwargs: Any) -> None:
+        """Store the constructor arguments and reset the read state."""
         self.ip = ip
         self.token = token
         self.timeout = timeout
@@ -76,14 +95,17 @@ class FakeAirPurifier:
         self._error: Exception | None = None
 
     def set_values(self, values: list) -> FakeAirPurifier:
+        """Configure the response values returned by the next read."""
         self._values = values
         return self
 
     def set_error(self, error: Exception) -> FakeAirPurifier:
+        """Configure an error raised by the next read."""
         self._error = error
         return self
 
     def get_properties(self, props, **kwargs):
+        """Return the configured values, raising the configured error if any."""
         self.get_properties_calls += 1
         self.last_kwargs = kwargs
         if self._error is not None:
@@ -114,17 +136,17 @@ def fake_airpurifier(monkeypatch):
 def make_valid_values() -> list[dict]:
     """Return a realistic, well-formed MIoT response aligned to PROPERTY_MAP order."""
     return [
-        {"siid": 3, "piid": 8, "value": 23.5},  # temperature_celsius
-        {"siid": 3, "piid": 7, "value": 41},  # humidity_percent
-        {"siid": 3, "piid": 6, "value": 12},  # pm25_density_ugm3
-        {"siid": 4, "piid": 3, "value": 87},  # filter_life_percent
-        {"siid": 4, "piid": 5, "value": 120.5},  # filter_used_hours
-        {"siid": 10, "piid": 8, "value": 650},  # motor_speed_rpm
-        {"siid": 13, "piid": 8, "value": 1},  # aqi_state
-        {"siid": 2, "piid": 2, "value": 1},  # power
-        {"siid": 2, "piid": 5, "value": 2},  # mode
-        {"siid": 2, "piid": 1, "value": 0},  # fault
-        {"siid": 12, "piid": 1, "value": 98},  # use_time_hours
+        {"siid": 3, "piid": 8, "value": TEMP_C},  # temperature_celsius
+        {"siid": 3, "piid": 7, "value": HUMIDITY_PCT},  # humidity_percent
+        {"siid": 3, "piid": 6, "value": PM25_UGM3},  # pm25_density_ugm3
+        {"siid": 4, "piid": 3, "value": FILTER_LIFE_PCT},  # filter_life_percent
+        {"siid": 4, "piid": 5, "value": FILTER_USED_HOURS},  # filter_used_hours
+        {"siid": 10, "piid": 8, "value": MOTOR_SPEED_RPM},  # motor_speed_rpm
+        {"siid": 13, "piid": 8, "value": AQI_STATE},  # aqi_state
+        {"siid": 2, "piid": 2, "value": POWER},  # power
+        {"siid": 2, "piid": 5, "value": MODE},  # mode
+        {"siid": 2, "piid": 1, "value": FAULT},  # fault
+        {"siid": 12, "piid": 1, "value": USE_TIME_HOURS},  # use_time_hours
     ]
 
 
@@ -132,15 +154,23 @@ def make_valid_values() -> list[dict]:
 # Property map completeness (SPEC §9)
 # --------------------------------------------------------------------------
 class TestPropertyMap:
-    def test_all_spec_metrics_present(self):
+    """The property map is complete and well-formed (SPEC §9)."""
+
+    @staticmethod
+    def test_all_spec_metrics_present():
+        """Every SPEC §9 metric appears in the property map."""
         names = {m for m, _, _ in PROPERTY_MAP}
         assert names == EXPECTED_METRICS
 
-    def test_property_map_has_unique_siid_piid(self):
+    @staticmethod
+    def test_property_map_has_unique_siid_piid():
+        """The property map has no duplicate (siid, piid) pairs."""
         keys = [(s, p) for _, s, p in PROPERTY_MAP]
         assert len(keys) == len(set(keys))
 
-    def test_every_entry_has_positive_siid_piid(self):
+    @staticmethod
+    def test_every_entry_has_positive_siid_piid():
+        """Every property map entry has a positive siid and piid."""
         for _, s, p in PROPERTY_MAP:
             assert s > 0
             assert p > 0
@@ -150,32 +180,46 @@ class TestPropertyMap:
 # Construction is I/O-free (A02) and forwards ip/token
 # --------------------------------------------------------------------------
 class TestConstruction:
-    def test_construction_does_no_device_io(self, fake_airpurifier):
+    """Construction performs no I/O and forwards ip/token/model (A02)."""
+
+    @staticmethod
+    def test_construction_does_no_device_io(fake_airpurifier):
+        """Constructing a device performs no network read."""
         MiDevice(ip="192.168.1.10", token="a" * 32)
         assert fake_airpurifier["instance"].get_properties_calls == 0
 
-    def test_construction_passes_ip_and_token(self, fake_airpurifier):
+    @staticmethod
+    def test_construction_passes_ip_and_token(fake_airpurifier):
+        """The device IP and token are forwarded to the client."""
         MiDevice(ip="10.0.0.9", token="b" * 32)
         inst = fake_airpurifier["instance"]
         assert inst.ip == "10.0.0.9"
         assert inst.token == "b" * 32
 
-    def test_default_timeout_is_positive(self, fake_airpurifier):
+    @staticmethod
+    def test_default_timeout_is_positive(fake_airpurifier):
+        """The default timeout is positive."""
         MiDevice(ip="10.0.0.9", token="b" * 32)
         assert fake_airpurifier["instance"].timeout > 0
 
-    def test_construction_passes_baseline_model(self, fake_airpurifier):
+    @staticmethod
+    def test_construction_passes_baseline_model(fake_airpurifier):
+        """The baseline model is forwarded by default."""
         # SPEC baseline: Air Purifier 3H (zhimi.airpurifier.mb3) is a MIoT device.
         MiDevice(ip="10.0.0.9", token="b" * 32)
         assert fake_airpurifier["instance"].model == "zhimi.airpurifier.mb3"
 
-    def test_construction_passes_custom_model(self, fake_airpurifier):
+    @staticmethod
+    def test_construction_passes_custom_model(fake_airpurifier):
+        """A custom model is forwarded to the client."""
         # Multi-device support: each device may carry its own model, which must
         # be forwarded to AirPurifierMiot (the boundary).
         MiDevice(ip="10.0.0.9", token="b" * 32, model="zhimi.airpurifier.mb2")
         assert fake_airpurifier["instance"].model == "zhimi.airpurifier.mb2"
 
-    def test_construction_forwards_model_positionally(self, fake_airpurifier):
+    @staticmethod
+    def test_construction_forwards_model_positionally(fake_airpurifier):
+        """The model is forwarded when passed positionally."""
         # New signature is (ip, token, model="...", timeout_s=5.0).
         MiDevice("10.0.0.9", "b" * 32, "zhimi.airpurifier.mb2")
         assert fake_airpurifier["instance"].model == "zhimi.airpurifier.mb2"
@@ -185,32 +229,40 @@ class TestConstruction:
 # Happy path (real parsing, no mocks of the code under test)
 # --------------------------------------------------------------------------
 class TestReadHappyPath:
-    def test_read_returns_all_fields(self, fake_airpurifier):
+    """``read`` parses a well-formed response into every field."""
+
+    @staticmethod
+    def test_read_returns_all_fields(fake_airpurifier):
+        """A well-formed response populates every reading field."""
         dev = MiDevice(ip="1.2.3.4", token="c" * 32)
         fake_airpurifier["instance"].set_values(make_valid_values())
         reading = dev.read()
 
         assert isinstance(reading, DeviceReading)
-        assert reading.temperature_celsius == 23.5
-        assert reading.humidity_percent == 41.0
-        assert reading.pm25_density_ugm3 == 12.0
-        assert reading.filter_life_percent == 87.0
-        assert reading.filter_used_hours == 120.5
-        assert reading.motor_speed_rpm == 650.0
-        assert reading.aqi_state == 1
-        assert reading.power == 1
-        assert reading.mode == 2
-        assert reading.fault == 0
-        assert reading.use_time_hours == 98.0
+        assert reading.temperature_celsius == pytest.approx(TEMP_C)
+        assert reading.humidity_percent == pytest.approx(HUMIDITY_PCT)
+        assert reading.pm25_density_ugm3 == pytest.approx(PM25_UGM3)
+        assert reading.filter_life_percent == pytest.approx(FILTER_LIFE_PCT)
+        assert reading.filter_used_hours == pytest.approx(FILTER_USED_HOURS)
+        assert reading.motor_speed_rpm == pytest.approx(MOTOR_SPEED_RPM)
+        assert reading.aqi_state == AQI_STATE
+        assert reading.power == POWER
+        assert reading.mode == MODE
+        assert reading.fault == FAULT
+        assert reading.use_time_hours == pytest.approx(USE_TIME_HOURS)
 
-    def test_read_accepts_string_numerics(self, fake_airpurifier):
+    @staticmethod
+    def test_read_accepts_string_numerics(fake_airpurifier):
+        """Numeric values given as strings are parsed as floats."""
         vals = make_valid_values()
-        vals[0] = {"siid": 3, "piid": 8, "value": "23.5"}  # temperature as str
+        vals[0] = {"siid": 3, "piid": 8, "value": str(TEMP_C)}  # temperature as str
         dev = MiDevice(ip="1.2.3.4", token="c" * 32)
         fake_airpurifier["instance"].set_values(vals)
-        assert dev.read().temperature_celsius == 23.5
+        assert dev.read().temperature_celsius == pytest.approx(TEMP_C)
 
-    def test_read_uses_miot_get_properties(self, fake_airpurifier):
+    @staticmethod
+    def test_read_uses_miot_get_properties(fake_airpurifier):
+        """A MIoT device is read via the ``get_properties`` method."""
         # A MIoT device reads via property_getter="get_properties" (the default
         # "get_prop" is the legacy miIO method name).
         dev = MiDevice(ip="1.2.3.4", token="c" * 32)
@@ -225,13 +277,19 @@ class TestReadHappyPath:
 # Failure path (X03)
 # --------------------------------------------------------------------------
 class TestReadFailure:
-    def test_transport_error_raises_device_error(self, fake_airpurifier):
+    """``read`` raises on transport errors but tolerates malformed data."""
+
+    @staticmethod
+    def test_transport_error_raises_device_error(fake_airpurifier):
+        """A transport error is surfaced as ``DeviceError``."""
         dev = MiDevice(ip="1.2.3.4", token="c" * 32)
         fake_airpurifier["instance"].set_error(OSError("no route to host"))
         with pytest.raises(DeviceError):
             dev.read()
 
-    def test_malformed_response_does_not_raise(self, fake_airpurifier):
+    @staticmethod
+    def test_malformed_response_does_not_raise(fake_airpurifier):
+        """Malformed values yield ``None`` instead of crashing (S17)."""
         # A hostile device returns garbage; read() must not crash (S17).
         vals = make_valid_values()
         vals[0] = {"siid": 3, "piid": 8, "value": "garbage"}  # evil string
@@ -244,13 +302,15 @@ class TestReadFailure:
         assert reading.humidity_percent is None
         assert reading.pm25_density_ugm3 is None
         # Remaining valid fields are still parsed:
-        assert reading.filter_life_percent == 87.0
+        assert reading.filter_life_percent == pytest.approx(FILTER_LIFE_PCT)
 
 
 # --------------------------------------------------------------------------
 # Hostile / defensive parsing (S17/S25)
 # --------------------------------------------------------------------------
 class TestHostileParsing:
+    """``read`` defensively handles hostile device responses (S17/S25)."""
+
     @pytest.mark.parametrize(
         "evil",
         [
@@ -262,30 +322,38 @@ class TestHostileParsing:
             object(),
         ],
     )
-    def test_evil_values_become_none_not_crash(self, fake_airpurifier, evil):
+    @staticmethod
+    def test_evil_values_become_none_not_crash(fake_airpurifier, evil):
+        """Evil values become ``None`` without crashing."""
         vals = make_valid_values()
         vals[0] = {"siid": 3, "piid": 8, "value": evil}
         dev = MiDevice(ip="1.2.3.4", token="c" * 32)
         fake_airpurifier["instance"].set_values(vals)
         reading = dev.read()
         assert reading.temperature_celsius is None
-        assert reading.filter_life_percent == 87.0  # other fields intact
+        assert reading.filter_life_percent == pytest.approx(FILTER_LIFE_PCT)  # other fields intact
 
-    def test_short_response_is_tolerated(self, fake_airpurifier):
+    @staticmethod
+    def test_short_response_is_tolerated(fake_airpurifier):
+        """A short response still parses the present fields."""
         dev = MiDevice(ip="1.2.3.4", token="c" * 32)
         fake_airpurifier["instance"].set_values(make_valid_values()[:3])
         reading = dev.read()
-        assert reading.temperature_celsius == 23.5
+        assert reading.temperature_celsius == pytest.approx(TEMP_C)
         assert reading.motor_speed_rpm is None
 
-    def test_empty_response_is_tolerated(self, fake_airpurifier):
+    @staticmethod
+    def test_empty_response_is_tolerated(fake_airpurifier):
+        """An empty response leaves every field ``None``."""
         dev = MiDevice(ip="1.2.3.4", token="c" * 32)
         fake_airpurifier["instance"].set_values([])
         reading = dev.read()
         assert reading.temperature_celsius is None
         assert reading.use_time_hours is None
 
-    def test_out_of_range_values_coerced_to_none(self, fake_airpurifier):
+    @staticmethod
+    def test_out_of_range_values_coerced_to_none(fake_airpurifier):
+        """Out-of-range values (e.g. humidity) are coerced to ``None``."""
         # humidity must stay in [0, 100] (S17 range validation)
         vals = make_valid_values()
         vals[1] = {"siid": 3, "piid": 7, "value": 150}  # impossible humidity
@@ -298,38 +366,58 @@ class TestHostileParsing:
 # Defensive coercers (S17)
 # --------------------------------------------------------------------------
 class TestCoercers:
+    """The defensive ``coerce_float`` / ``coerce_int`` coercers (S17)."""
+
+    @staticmethod
     @given(st.floats(allow_nan=False, allow_infinity=False, min_value=-1e6, max_value=1e6))
-    def test_coerce_float_finite_identity(self, value):
+    def test_coerce_float_finite_identity(value):
+        """Finite floats pass through unchanged."""
         assert coerce_float(value) == value
 
-    def test_coerce_float_from_int(self):
-        assert coerce_float(5) == 5.0
+    @staticmethod
+    def test_coerce_float_from_int():
+        """An int is coerced to the equivalent float."""
+        assert coerce_float(COERCE_INT_VALUE) == pytest.approx(COERCE_INT_VALUE)
 
-    def test_coerce_float_from_numeric_string(self):
-        assert coerce_float("12.75") == 12.75
+    @staticmethod
+    def test_coerce_float_from_numeric_string():
+        """A numeric string is coerced to a float."""
+        assert coerce_float(COERCE_FLOAT_STR) == pytest.approx(COERCE_FLOAT_VALUE)
 
+    @staticmethod
     @given(st.text(alphabet="notanumber", min_size=1, max_size=20))
-    def test_coerce_float_garbage_is_none(self, value):
+    def test_coerce_float_garbage_is_none(value):
+        """Garbage input is coerced to ``None``."""
         result = coerce_float(value)
         assert result is None
 
     @pytest.mark.parametrize("bad", [None, object(), math.nan, math.inf, "1e999"])
-    def test_coerce_float_special_is_none(self, bad):
+    @staticmethod
+    def test_coerce_float_special_is_none(bad):
+        """Special float inputs are coerced to ``None``."""
         assert coerce_float(bad) is None
 
+    @staticmethod
     @given(st.integers(min_value=-1000, max_value=1000))
-    def test_coerce_int_identity(self, value):
+    def test_coerce_int_identity(value):
+        """Integers pass through unchanged."""
         assert coerce_int(value) == value
 
-    def test_coerce_int_from_integer_float(self):
-        assert coerce_int(5.0) == 5
+    @staticmethod
+    def test_coerce_int_from_integer_float():
+        """An integer-valued float is coerced to an int."""
+        assert coerce_int(float(COERCE_INT_VALUE)) == COERCE_INT_VALUE
 
-    def test_coerce_int_from_numeric_string(self):
-        assert coerce_int("5") == 5
-        assert coerce_int("5.0") == 5
+    @staticmethod
+    def test_coerce_int_from_numeric_string():
+        """A numeric string is coerced to an int."""
+        assert coerce_int(str(COERCE_INT_VALUE)) == COERCE_INT_VALUE
+        assert coerce_int(f"{COERCE_INT_VALUE}.0") == COERCE_INT_VALUE
 
     @pytest.mark.parametrize("bad", [None, "x", 1.5, math.nan, math.inf, object()])
-    def test_coerce_int_garbage_is_none(self, bad):
+    @staticmethod
+    def test_coerce_int_garbage_is_none(bad):
+        """Garbage input is coerced to ``None``."""
         assert coerce_int(bad) is None
 
 
@@ -337,24 +425,36 @@ class TestCoercers:
 # Model-driven property maps (SPEC §9)
 # --------------------------------------------------------------------------
 class TestModelRegistry:
-    def test_get_model_spec_unknown_returns_empty(self):
+    """The model registry maps device models to property maps (SPEC §9)."""
+
+    @staticmethod
+    def test_get_model_spec_unknown_returns_empty():
+        """An unknown model resolves to the empty spec."""
         assert get_model_spec("chihuahua.petfeeder.v1") is EMPTY_MODEL_SPEC
         assert get_model_spec("chihuahua.petfeeder.v1").property_map == ()
 
-    def test_get_model_spec_mb3_returns_air_purifier_map(self):
+    @staticmethod
+    def test_get_model_spec_mb3_returns_air_purifier_map():
+        """The mb3 model resolves to the air purifier property map."""
         spec = get_model_spec("zhimi.airpurifier.mb3")
         assert spec.property_map == AIR_PURIFIER_PROPERTY_MAP
 
-    def test_get_model_spec_other_air_purifiers_share_map(self):
+    @staticmethod
+    def test_get_model_spec_other_air_purifiers_share_map():
+        """Other air purifier models share the same property map."""
         for model in ("zhimi.airpurifier.mb3a", "zhimi.airpurifier.va1", "zhimi.airpurifier.vb2"):
             assert get_model_spec(model).property_map == AIR_PURIFIER_PROPERTY_MAP
 
-    def test_all_metric_names_is_sorted_union_of_mb3(self):
+    @staticmethod
+    def test_all_metric_names_is_sorted_union_of_mb3():
+        """``all_metric_names`` is the sorted union of the mb3 metrics."""
         names = all_metric_names()
         assert set(names) == EXPECTED_METRICS
         assert names == tuple(sorted(EXPECTED_METRICS))
 
-    def test_model_spec_is_immutable(self):
+    @staticmethod
+    def test_model_spec_is_immutable():
+        """A model spec property map cannot be reassigned."""
         spec = get_model_spec("zhimi.airpurifier.mb3")
         with pytest.raises(AttributeError):
             spec.property_map = ()  # type: ignore[misc]
@@ -364,23 +464,31 @@ class TestModelRegistry:
 # Unmapped model: availability-only, no I/O (SPEC §9)
 # --------------------------------------------------------------------------
 class TestReadUnmappedModel:
-    def test_unmapped_model_read_performs_no_io(self, fake_airpurifier):
+    """Unmapped models expose availability only, with no I/O (SPEC §9)."""
+
+    @staticmethod
+    def test_unmapped_model_read_performs_no_io(fake_airpurifier):
+        """Reading an unmapped model performs no device I/O."""
         dev = MiDevice(ip="1.2.3.4", token="c" * 32, model="chihuahua.petfeeder.v1")
         reading = dev.read()
         assert isinstance(reading, DeviceReading)
         # No network I/O for an unmapped model.
         assert fake_airpurifier["instance"].get_properties_calls == 0
 
-    def test_unmapped_model_reading_all_fields_none(self, fake_airpurifier):
+    @staticmethod
+    def test_unmapped_model_reading_all_fields_none(fake_airpurifier):
+        """An unmapped model reading has every field ``None``."""
         dev = MiDevice(ip="1.2.3.4", token="c" * 32, model="unknown.model.zz9")
         reading = dev.read()
         for f in fields(DeviceReading):
             assert getattr(reading, f.name) is None
 
-    def test_mapped_sibling_model_still_reads_air_purifier_map(self, fake_airpurifier):
+    @staticmethod
+    def test_mapped_sibling_model_still_reads_air_purifier_map(fake_airpurifier):
+        """A mapped sibling model still reads via the air purifier map."""
         dev = MiDevice(ip="1.2.3.4", token="c" * 32, model="zhimi.airpurifier.mb3a")
         fake_airpurifier["instance"].set_values(make_valid_values())
         reading = dev.read()
         assert fake_airpurifier["instance"].get_properties_calls == 1
-        assert reading.temperature_celsius == 23.5
-        assert reading.power == 1
+        assert reading.temperature_celsius == pytest.approx(TEMP_C)
+        assert reading.power == POWER

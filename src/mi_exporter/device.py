@@ -100,6 +100,9 @@ _FLOAT_METRICS = {
     "use_time_hours",
 }
 
+# Humidity is a percentage; clamp readings to the valid [0, 100] range (SPEC §9).
+HUMIDITY_MAX_PERCENT = 100
+
 
 class DeviceError(Exception):
     """Raised when reading the device transport / properties fails."""
@@ -147,18 +150,15 @@ def coerce_int(value: Any) -> int | None:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, float):
-        if math.isfinite(value) and value.is_integer():
-            return int(value)
-        return None
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
     if isinstance(value, str):
         try:
             result = float(value)
         except (ValueError, OverflowError):
             return None
-        if not math.isfinite(result) or not result.is_integer():
-            return None
-        return int(result)
+        if math.isfinite(result) and result.is_integer():
+            return int(result)
     return None
 
 
@@ -168,6 +168,7 @@ class MiDevice:
     def __init__(
         self, ip: str, token: str, model: str = "zhimi.airpurifier.mb3", timeout_s: float = 5.0
     ) -> None:
+        """Wrap ``ip``/``token`` in an ``AirPurifierMiot`` client (no network I/O)."""
         self._client = AirPurifierMiot(ip, token, timeout=timeout_s, model=model)
         self._spec = get_model_spec(model)
 
@@ -195,14 +196,16 @@ class MiDevice:
                     siid = item.get("siid")
                     piid = item.get("piid")
                     if siid is not None and piid is not None:
-                        values[(siid, piid)] = item.get("value")
+                        values[siid, piid] = item.get("value")
 
         kwargs: dict[str, Any] = {}
         for metric, siid, piid in self._spec.property_map:
             value = values.get((siid, piid))
             if metric == "humidity_percent":
                 parsed = coerce_float(value)
-                kwargs[metric] = parsed if parsed is not None and 0 <= parsed <= 100 else None
+                kwargs[metric] = (
+                    parsed if parsed is not None and 0 <= parsed <= HUMIDITY_MAX_PERCENT else None
+                )
             elif metric in _FLOAT_METRICS:
                 kwargs[metric] = coerce_float(value)
             else:

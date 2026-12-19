@@ -175,7 +175,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         raise ConfigError("POLL_INTERVAL_S must be a positive integer")
 
     log_format = env.get("LOG_FORMAT", "text")
-    if log_format not in ("text", "json"):
+    if log_format not in {"text", "json"}:
         raise ConfigError(f"invalid LOG_FORMAT: {log_format!r}")
 
     return Config(

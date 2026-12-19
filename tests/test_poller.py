@@ -17,33 +17,44 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import FrozenInstanceError
 
 import pytest
 
 from mi_exporter.device import DeviceError, DeviceReading
 from mi_exporter.poller import Cache, Poller, PollerManager, Snapshot
 
+POLL_TEMP_C = 23.5
+POLL_HUMIDITY_PCT = 40.0
+RECOVERY_TEMP_C = 21.0
+CACHE_TEMP_C = 9.0
+SECOND_TICK_READS = 2
+
 
 class FakeDevice:
     """Records every read; can be configured to succeed or fail."""
 
     def __init__(self, token: str = "0" * 32):
+        """Reset the read state and store the token."""
         self.token = token
         self.read_calls = 0
         self._reading = DeviceReading(temperature_celsius=20.0)
         self._error: Exception | None = None
 
     def succeed(self, reading: DeviceReading | None = None) -> FakeDevice:
+        """Clear any error and optionally set the reading to return."""
         self._error = None
         if reading is not None:
             self._reading = reading
         return self
 
     def fail(self, error: Exception | None = None) -> FakeDevice:
+        """Configure the device to raise on the next read."""
         self._error = error if error is not None else DeviceError("offline")
         return self
 
     def read(self) -> DeviceReading:
+        """Record a read and return the reading or raise the configured error."""
         self.read_calls += 1
         if self._error is not None:
             raise self._error
@@ -54,19 +65,25 @@ class FakeDevice:
 # Successful poll populates the cache (X01)
 # --------------------------------------------------------------------------
 class TestSuccessfulPoll:
-    def test_poll_once_populates_cache(self):
+    """A successful poll populates the cache (X01)."""
+
+    @staticmethod
+    def test_poll_once_populates_cache():
+        """A successful poll populates the cache and returns the snapshot."""
         device = FakeDevice().succeed(DeviceReading(temperature_celsius=23.5, humidity_percent=40))
         poller = Poller(device=device, interval_s=1.0)
         snap = poller.poll_once()
         assert snap.up is True
         assert snap.reading is not None
-        assert snap.reading.temperature_celsius == 23.5
-        assert snap.reading.humidity_percent == 40.0
+        assert snap.reading.temperature_celsius == pytest.approx(POLL_TEMP_C)
+        assert snap.reading.humidity_percent == pytest.approx(POLL_HUMIDITY_PCT)
         # cache reflects the same snapshot
         assert poller.snapshot().up is True
-        assert poller.snapshot().reading.temperature_celsius == 23.5
+        assert poller.snapshot().reading.temperature_celsius == pytest.approx(POLL_TEMP_C)
 
-    def test_poll_once_returns_snapshot(self):
+    @staticmethod
+    def test_poll_once_returns_snapshot():
+        """``poll_once`` returns a ``Snapshot``."""
         device = FakeDevice().succeed()
         poller = Poller(device=device, interval_s=1.0)
         snap = poller.poll_once()
@@ -77,7 +94,11 @@ class TestSuccessfulPoll:
 # Device failure -> up=0, no silent retry within a tick (X03)
 # --------------------------------------------------------------------------
 class TestFailure:
-    def test_failure_sets_up_zero(self):
+    """A device failure sets up=0 with no silent retry within a tick (X03)."""
+
+    @staticmethod
+    def test_failure_sets_up_zero():
+        """A failed poll sets up=False and clears the reading."""
         device = FakeDevice().fail()
         poller = Poller(device=device, interval_s=1.0)
         snap = poller.poll_once()
@@ -85,7 +106,9 @@ class TestFailure:
         assert snap.reading is None
         assert poller.snapshot().up is False
 
-    def test_no_silent_retry_within_a_tick(self):
+    @staticmethod
+    def test_no_silent_retry_within_a_tick():
+        """A failed tick performs exactly one device read."""
         device = FakeDevice().fail()
         poller = Poller(device=device, interval_s=1.0)
         poller.poll_once()
@@ -93,7 +116,9 @@ class TestFailure:
         assert device.read_calls == 1
         assert poller.snapshot().up is False
 
-    def test_retries_on_next_tick_only(self):
+    @staticmethod
+    def test_retries_on_next_tick_only():
+        """A second tick attempts the read again (retry at tick boundary)."""
         device = FakeDevice().fail()
         poller = Poller(device=device, interval_s=1.0)
         poller.poll_once()
@@ -101,9 +126,11 @@ class TestFailure:
         assert first_calls == 1
         # Next tick attempts again (that is the retry boundary — not within a tick).
         poller.poll_once()
-        assert device.read_calls == 2
+        assert device.read_calls == SECOND_TICK_READS
 
-    def test_recovers_after_failure(self):
+    @staticmethod
+    def test_recovers_after_failure():
+        """A later successful poll restores up=True."""
         device = FakeDevice().fail()
         poller = Poller(device=device, interval_s=1.0)
         poller.poll_once()
@@ -111,19 +138,25 @@ class TestFailure:
         device.succeed(DeviceReading(temperature_celsius=21.0))
         snap = poller.poll_once()
         assert snap.up is True
-        assert snap.reading.temperature_celsius == 21.0
+        assert snap.reading.temperature_celsius == pytest.approx(RECOVERY_TEMP_C)
 
 
 # --------------------------------------------------------------------------
 # Construction performs no I/O (A02)
 # --------------------------------------------------------------------------
 class TestNoIoAtConstruction:
-    def test_construction_does_not_touch_device(self):
+    """Constructing a poller performs no I/O (A02)."""
+
+    @staticmethod
+    def test_construction_does_not_touch_device():
+        """Constructing a poller does not read the device."""
         device = FakeDevice()
         Poller(device=device, interval_s=1.0)
         assert device.read_calls == 0
 
-    def test_initial_cache_is_down_until_first_poll(self):
+    @staticmethod
+    def test_initial_cache_is_down_until_first_poll():
+        """The cache starts down until the first poll."""
         device = FakeDevice()
         poller = Poller(device=device, interval_s=1.0)
         assert poller.snapshot().up is False
@@ -134,14 +167,18 @@ class TestNoIoAtConstruction:
 # Concurrency safety (X05)
 # --------------------------------------------------------------------------
 class TestConcurrency:
-    def test_snapshot_is_immutable(self):
-        from dataclasses import FrozenInstanceError
+    """The snapshot/cache are immutable and concurrency-safe (X05)."""
 
+    @staticmethod
+    def test_snapshot_is_immutable():
+        """Assigning to a snapshot field raises."""
         snap = Snapshot(up=True, reading=DeviceReading(temperature_celsius=1.0))
         with pytest.raises(FrozenInstanceError):
             snap.up = False  # type: ignore[misc]
 
-    def test_concurrent_writer_and_reader_do_not_tear(self):
+    @staticmethod
+    def test_concurrent_writer_and_reader_do_not_tear():
+        """Concurrent writers and readers never observe a torn value."""
         device = FakeDevice()
         poller = Poller(device=device, interval_s=0.001)
         # Seed an initial successful snapshot so readers always see a full reading.
@@ -178,22 +215,28 @@ class TestConcurrency:
 
         # Readers must only ever observe a whole, valid temperature value.
         assert observed, "reader observed nothing"
-        assert all(v in (0.0, 1.0) for v in observed), f"torn value observed: {observed[:10]}"
+        assert all(v in {0.0, 1.0} for v in observed), f"torn value observed: {observed[:10]}"
 
-    def test_cache_read_is_consistent_snapshot(self):
+    @staticmethod
+    def test_cache_read_is_consistent_snapshot():
+        """The cache returns the last updated snapshot."""
         cache = Cache()
         assert cache.snapshot().up is False
         cache.update(Snapshot(up=True, reading=DeviceReading(temperature_celsius=9.0)))
         snap = cache.snapshot()
         assert snap.up is True
-        assert snap.reading.temperature_celsius == 9.0
+        assert snap.reading.temperature_celsius == pytest.approx(CACHE_TEMP_C)
 
 
 # --------------------------------------------------------------------------
 # PollerManager (multi-device)
 # --------------------------------------------------------------------------
 class TestPollerManager:
-    def test_items_returns_per_device_snapshots(self):
+    """The multi-device ``PollerManager`` aggregates per-device pollers."""
+
+    @staticmethod
+    def test_items_returns_per_device_snapshots():
+        """``items`` yields one snapshot per device key."""
         dev_a = FakeDevice().succeed(DeviceReading(temperature_celsius=21.0))
         dev_b = FakeDevice().fail()
         pa = Poller(device=dev_a, interval_s=1.0, key="a")
@@ -206,7 +249,9 @@ class TestPollerManager:
         assert items["a"].up is True
         assert items["b"].up is False
 
-    def test_all_up_true_when_all_up(self):
+    @staticmethod
+    def test_all_up_true_when_all_up():
+        """``all_up`` is True when every device is up."""
         dev_a = FakeDevice().succeed()
         dev_b = FakeDevice().succeed()
         pa = Poller(device=dev_a, interval_s=1.0, key="a")
@@ -215,7 +260,9 @@ class TestPollerManager:
         pb.poll_once()
         assert PollerManager([pa, pb]).all_up() is True
 
-    def test_all_up_false_when_any_down(self):
+    @staticmethod
+    def test_all_up_false_when_any_down():
+        """``all_up`` is False when any device is down."""
         dev_a = FakeDevice().succeed()
         dev_b = FakeDevice().fail()
         pa = Poller(device=dev_a, interval_s=1.0, key="a")
@@ -224,14 +271,18 @@ class TestPollerManager:
         pb.poll_once()
         assert PollerManager([pa, pb]).all_up() is False
 
-    def test_all_up_false_when_all_down(self):
+    @staticmethod
+    def test_all_up_false_when_all_down():
+        """``all_up`` is False when every device is down."""
         pa = Poller(device=FakeDevice().fail(), interval_s=1.0, key="a")
         pb = Poller(device=FakeDevice().fail(), interval_s=1.0, key="b")
         pa.poll_once()
         pb.poll_once()
         assert PollerManager([pa, pb]).all_up() is False
 
-    def test_start_stops_all(self):
+    @staticmethod
+    def test_start_stops_all():
+        """``start`` runs all pollers and ``stop`` halts them."""
         dev_a = FakeDevice().succeed()
         dev_b = FakeDevice().succeed()
         pa = Poller(device=dev_a, interval_s=0.01, key="a")
@@ -248,14 +299,18 @@ class TestPollerManager:
         assert dev_a.read_calls == a_after
         assert dev_b.read_calls == b_after
 
-    def test_poller_key_property(self):
+    @staticmethod
+    def test_poller_key_property():
+        """``Poller.key`` reflects the supplied key."""
         p = Poller(device=FakeDevice(), interval_s=1.0, key="k")
         assert p.key == "k"
 
-    def test_poller_default_key_empty(self):
+    @staticmethod
+    def test_poller_default_key_empty():
+        """``Poller.key`` defaults to an empty string."""
         # Backward compatibility: key defaults to "" when not supplied.
         p = Poller(device=FakeDevice(), interval_s=1.0)
-        assert p.key == ""
+        assert not p.key
 
 
 # --------------------------------------------------------------------------
@@ -263,7 +318,11 @@ class TestPollerManager:
 # SEC02: never log the device token)
 # --------------------------------------------------------------------------
 class TestPollLogging:
-    def test_success_logs_info_with_key(self, caplog):
+    """Per-poll logging: info on success, warning on failure, no token (SEC02)."""
+
+    @staticmethod
+    def test_success_logs_info_with_key(caplog):
+        """A successful poll logs info including the device key."""
         device = FakeDevice().succeed()
         poller = Poller(device=device, interval_s=1.0, key="living")
         with caplog.at_level(logging.INFO, logger="mi_exporter.poller"):
@@ -271,7 +330,9 @@ class TestPollLogging:
         assert snap.up is True
         assert any(r.levelno == logging.INFO and "living" in r.getMessage() for r in caplog.records)
 
-    def test_failure_logs_warning_with_key_and_cause(self, caplog):
+    @staticmethod
+    def test_failure_logs_warning_with_key_and_cause(caplog):
+        """A failed poll logs a warning with the key and cause."""
         device = FakeDevice().fail()
         poller = Poller(device=device, interval_s=1.0, key="bedroom")
         with caplog.at_level(logging.WARNING, logger="mi_exporter.poller"):
@@ -283,7 +344,9 @@ class TestPollLogging:
         assert "bedroom" in msg  # device key
         assert "offline" in msg  # the cause
 
-    def test_logs_never_contain_device_token(self, caplog):
+    @staticmethod
+    def test_logs_never_contain_device_token(caplog):
+        """Poll logs never contain the device token (SEC02)."""
         token = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
         device = FakeDevice(token=token).fail()
         poller = Poller(device=device, interval_s=1.0, key="bedroom")

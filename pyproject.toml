@@ -63,6 +63,12 @@ disallow_untyped_defs = true
 no_implicit_optional = true
 check_untyped_defs = true
 warn_unused_ignores = true
+disallow_any_generics = true
+disallow_untyped_calls = true
+disallow_incomplete_defs = true
+warn_return_any = true
+strict_equality = true
+warn_redundant_casts = true
 
 [[tool.mypy.overrides]]
 module = ["miio.*"]
@@ -74,11 +80,19 @@ target-version = "py313"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "N", "A", "D", "SIM", "S", "RUF"]
-ignore = ["D101", "D102", "D105", "D107", "D203", "D213"]
+select = [
+    "E", "F", "W", "I", "B", "UP", "N", "A", "D", "SIM", "S", "RUF",
+    "C4", "ASYNC", "PERF", "T20", "PL",
+]
+preview = true
+# Docstring presence (D101/D102/D105/D107) is required. The multi-line style is
+# fixed to D211/D212 (summary on the first line). D203/D213 are the mutually
+# exclusive counterparts of D211/D212 — only one style can be enforced, so the
+# non-chosen pair is ignored explicitly to avoid ruff's conflict warning.
+ignore = ["incorrect-blank-line-before-class-docstring", "multiline-docstring-summary-on-first-line"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "S104", "S105", "S106", "S310", "S113", "S603"]
+"tests/*" = ["assert", "hardcoded-bind-all-interfaces", "hardcoded-password-string", "hardcoded-password-argument", "suspicious-url-open-usage", "request-without-timeout", "subprocess-without-shell-equals-true"]
 
 [tool.mutmut]
 paths_to_mutate = "src/mi_exporter"
