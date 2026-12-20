@@ -518,3 +518,273 @@ class TestConfigIsFrozen:
         spec = DeviceSpec(ip="1.1.1.1", token=VALID_TOKEN)
         with pytest.raises(FrozenInstanceError):
             spec.ip = "2.2.2.2"  # type: ignore[misc]
+
+
+# --------------------------------------------------------------------------
+# Exact error messages (SPEC §8/§9 fail-fast contract) — assertions on the
+# precise message text kill message-content mutants that a bare
+# ``pytest.raises(ConfigError)`` cannot distinguish.
+# --------------------------------------------------------------------------
+def _config_error_message(env: dict[str, str]) -> str:
+    """Return the ``ConfigError`` message raised for the given env."""
+    with pytest.raises(ConfigError) as exc:
+        load_config(env)
+    return str(exc.value)
+
+
+class TestExactErrorMessages:
+    """Every ``ConfigError`` carries a precise, spec-defined message."""
+
+    @staticmethod
+    def test_invalid_device_ip_message():
+        """An invalid device IP yields the precise message."""
+        assert (
+            _config_error_message(
+                base_env(XIAOMI_DEVICES=devices_json({"ip": "bad", "token": VALID_TOKEN}))
+            )
+            == "invalid device IP: 'bad'"
+        )
+
+    @staticmethod
+    def test_invalid_token_message():
+        """An invalid token yields the precise message."""
+        assert (
+            _config_error_message(
+                base_env(XIAOMI_DEVICES=devices_json({"ip": VALID_IP, "token": "zz"}))
+            )
+            == "device token must be exactly 32 hexadecimal characters"
+        )
+
+    @staticmethod
+    def test_non_object_item_message():
+        """A non-object item yields the precise message."""
+        assert _config_error_message(base_env(XIAOMI_DEVICES='["nope"]')) == (
+            "XIAOMI_DEVICES item 0 must be an object"
+        )
+
+    @staticmethod
+    def test_missing_ip_message():
+        """A missing device IP yields the precise message."""
+        assert (
+            _config_error_message(base_env(XIAOMI_DEVICES=devices_json({"token": VALID_TOKEN})))
+            == "XIAOMI_DEVICES item 0: 'ip' is required"
+        )
+
+    @staticmethod
+    def test_empty_ip_message():
+        """An empty string IP reports ``'ip' is required``, not an invalid IP."""
+        assert (
+            _config_error_message(
+                base_env(XIAOMI_DEVICES=devices_json({"ip": "", "token": VALID_TOKEN}))
+            )
+            == "XIAOMI_DEVICES item 0: 'ip' is required"
+        )
+
+    @staticmethod
+    def test_missing_token_message():
+        """A missing device token yields the precise message."""
+        assert (
+            _config_error_message(base_env(XIAOMI_DEVICES=devices_json({"ip": VALID_IP})))
+            == "XIAOMI_DEVICES item 0: 'token' is required"
+        )
+
+    @staticmethod
+    def test_empty_token_message():
+        """An empty string token reports ``'token' is required``."""
+        assert (
+            _config_error_message(
+                base_env(XIAOMI_DEVICES=devices_json({"ip": VALID_IP, "token": ""}))
+            )
+            == "XIAOMI_DEVICES item 0: 'token' is required"
+        )
+
+    @staticmethod
+    def test_bad_model_message():
+        """An invalid model yields the precise message."""
+        assert (
+            _config_error_message(
+                base_env(
+                    XIAOMI_DEVICES=devices_json({"ip": VALID_IP, "token": VALID_TOKEN, "model": ""})
+                )
+            )
+            == "XIAOMI_DEVICES item 0: 'model' must be a non-empty string"
+        )
+
+    @staticmethod
+    def test_bad_name_message():
+        """A non-string name yields the precise message."""
+        assert (
+            _config_error_message(
+                base_env(
+                    XIAOMI_DEVICES=devices_json({"ip": VALID_IP, "token": VALID_TOKEN, "name": 7})
+                )
+            )
+            == "XIAOMI_DEVICES item 0: 'name' must be a string"
+        )
+
+    @staticmethod
+    def test_non_integer_interval_message():
+        """A non-integer interval yields the precise message."""
+        assert (
+            _config_error_message(
+                base_env(
+                    XIAOMI_DEVICES=devices_json(
+                        {"ip": VALID_IP, "token": VALID_TOKEN, "interval": "soon"}
+                    )
+                )
+            )
+            == "XIAOMI_DEVICES item 0: 'interval' must be a positive integer"
+        )
+
+    @staticmethod
+    def test_non_positive_interval_message():
+        """A zero interval yields the precise positive-integer message."""
+        assert (
+            _config_error_message(
+                base_env(
+                    XIAOMI_DEVICES=devices_json(
+                        {"ip": VALID_IP, "token": VALID_TOKEN, "interval": "0"}
+                    )
+                )
+            )
+            == "XIAOMI_DEVICES item 0: 'interval' must be a positive integer"
+        )
+
+    @staticmethod
+    def test_invalid_json_message():
+        """Invalid JSON in ``XIAOMI_DEVICES`` yields the precise message."""
+        assert _config_error_message(base_env(XIAOMI_DEVICES="{not json")) == (
+            "XIAOMI_DEVICES is not valid JSON"
+        )
+
+    @staticmethod
+    def test_non_array_message():
+        """A non-array JSON value yields the precise message."""
+        assert _config_error_message(base_env(XIAOMI_DEVICES='"str"')) == (
+            "XIAOMI_DEVICES must be a JSON array"
+        )
+
+    @staticmethod
+    def test_empty_list_message():
+        """An empty device list yields the precise message."""
+        assert _config_error_message(base_env(XIAOMI_DEVICES="[]")) == (
+            "XIAOMI_DEVICES must contain at least one device"
+        )
+
+    @staticmethod
+    def test_duplicate_ip_message():
+        """A duplicate device IP yields the precise message."""
+        assert (
+            _config_error_message(
+                base_env(
+                    XIAOMI_DEVICES=devices_json(
+                        {"ip": VALID_IP, "token": "a" * 32},
+                        {"ip": VALID_IP, "token": "b" * 32},
+                    )
+                )
+            )
+            == f"duplicate device IP: {VALID_IP!r}"
+        )
+
+    @staticmethod
+    def test_legacy_missing_ip_message():
+        """A missing legacy IP yields the precise message."""
+        env = legacy_env()
+        del env["XIAOMI_IP"]
+        assert _config_error_message(env) == ("XIAOMI_IP is required when XIAOMI_DEVICES is unset")
+
+    @staticmethod
+    def test_legacy_missing_token_message():
+        """A missing legacy token yields the precise message."""
+        env = legacy_env()
+        del env["XIAOMI_TOKEN"]
+        assert _config_error_message(env) == (
+            "XIAOMI_TOKEN is required when XIAOMI_DEVICES is unset"
+        )
+
+    @staticmethod
+    def test_both_set_message():
+        """The both-set conflict yields the precise message."""
+        assert (
+            _config_error_message(base_env(XIAOMI_IP=VALID_IP, XIAOMI_TOKEN=VALID_TOKEN))
+            == "XIAOMI_DEVICES cannot be combined with XIAOMI_IP/XIAOMI_TOKEN"
+        )
+
+
+class TestErrorMessagesIndexed:
+    """Additional precise-message assertions (kept under the PLR0904 limit)."""
+
+    @staticmethod
+    def test_invalid_poll_interval_message():
+        """A non-integer poll interval yields the precise message."""
+        assert _config_error_message(base_env(POLL_INTERVAL_S="soon")) == (
+            "invalid POLL_INTERVAL_S: 'soon'"
+        )
+
+    @staticmethod
+    def test_non_positive_poll_interval_message():
+        """A non-positive poll interval yields the precise message."""
+        assert _config_error_message(base_env(POLL_INTERVAL_S="0")) == (
+            "POLL_INTERVAL_S must be a positive integer"
+        )
+
+    @staticmethod
+    def test_invalid_log_format_message():
+        """An invalid log format yields the precise message."""
+        assert _config_error_message(base_env(LOG_FORMAT="xml")) == ("invalid LOG_FORMAT: 'xml'")
+
+    @staticmethod
+    def test_error_message_includes_device_index():
+        """A malformed second device names index 1, not ``None``."""
+        with pytest.raises(ConfigError) as exc:
+            load_config(
+                base_env(
+                    XIAOMI_DEVICES=devices_json(
+                        {"ip": "10.0.0.1", "token": "a" * 32},
+                        {"token": "b" * 32},  # missing ip
+                    )
+                )
+            )
+        assert "item 1: 'ip' is required" in str(exc.value)
+
+
+# --------------------------------------------------------------------------
+# Boundary values that distinguish logic mutants (SPEC §8/§9).
+# --------------------------------------------------------------------------
+class TestConfigBoundaries:
+    """Boundary inputs that kill logic/branch mutants."""
+
+    @staticmethod
+    def test_interval_of_one_is_accepted():
+        """A per-device interval of exactly 1 is valid (mutant rejects it)."""
+        cfg = load_config(
+            base_env(
+                XIAOMI_DEVICES=devices_json({"ip": VALID_IP, "token": VALID_TOKEN, "interval": 1})
+            )
+        )
+        assert cfg.devices[0].poll_interval_s == 1
+
+    @staticmethod
+    def test_poll_interval_of_one_is_accepted():
+        """``POLL_INTERVAL_S`` of exactly 1 is valid."""
+        cfg = load_config(base_env(POLL_INTERVAL_S="1"))
+        assert cfg.poll_interval_s == 1
+
+    @staticmethod
+    def test_nameless_device_defaults_to_empty_name():
+        """A device with no name field defaults to ``name == ''``."""
+        cfg = load_config(base_env())
+        assert not cfg.devices[0].name
+        assert cfg.devices[0].label == VALID_IP
+
+    @staticmethod
+    def test_devices_with_only_ip_set_raises_both_set():
+        """``XIAOMI_DEVICES`` + ``XIAOMI_IP`` only is a both-set conflict."""
+        with pytest.raises(ConfigError, match="cannot be combined"):
+            load_config(base_env(XIAOMI_IP=VALID_IP))
+
+    @staticmethod
+    def test_devices_with_only_token_set_raises_both_set():
+        """``XIAOMI_DEVICES`` + ``XIAOMI_TOKEN`` only is a both-set conflict."""
+        with pytest.raises(ConfigError, match="cannot be combined"):
+            load_config(base_env(XIAOMI_TOKEN=VALID_TOKEN))

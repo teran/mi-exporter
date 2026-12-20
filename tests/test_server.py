@@ -19,6 +19,7 @@ real device (T03). A fresh ``CollectorRegistry`` is used per test.
 
 from __future__ import annotations
 
+import io
 import threading
 from contextlib import contextmanager
 from http.server import HTTPStatus, ThreadingHTTPServer
@@ -30,10 +31,11 @@ from prometheus_client import CollectorRegistry, generate_latest
 
 from mi_exporter import device as device_module
 from mi_exporter.device import DeviceError, DeviceReading, MiDevice, all_metric_names
-from mi_exporter.poller import Poller, PollerManager
+from mi_exporter.poller import Poller, PollerManager, Snapshot
 from mi_exporter.server import (
     _GAUGE_ATTRS,  # ruff: ignore[import-private-name] - test asserts the internal gauge registry
     DeviceCollector,
+    _reading_value,  # ruff: ignore[import-private-name] - unit test of the value helper
     make_internal_handler,
     make_metrics_handler,
     register_metrics,
@@ -71,6 +73,9 @@ HUMIDITY_METRICS_PCT = 44.0
 TEMP_SCRAPE_C = 18.0
 GAUGE_ATTRS_COUNT = 11
 TWO_REQUESTS = 2.0
+# Any local request completes well under a minute; a `perf_counter()+start`
+# mutation would record ~2*timestamp (billions), so this bound distinguishes them.
+MAX_REQUEST_DURATION_S = 60.0
 
 
 class FakeDevice:
@@ -396,6 +401,16 @@ class TestDeviceCollector:
         assert {attr for _, attr in _GAUGE_ATTRS} == set(all_metric_names())
         assert len(_GAUGE_ATTRS) == GAUGE_ATTRS_COUNT
 
+    @staticmethod
+    def test_up_help_text_exact(registry):
+        """``mi_exporter_up`` carries its exact, unaltered HELP text."""
+        mgr = make_manager(("a", FakeDevice().succeed()))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        assert (
+            "# HELP mi_exporter_up Whether the last device poll succeeded (1) or failed (0)."
+        ) in text
+
 
 # --------------------------------------------------------------------------
 # Multi-device
@@ -490,6 +505,23 @@ class TestMetricsEndpoint:
         assert vals["mi_exporter_humidity_percent", "living"] == pytest.approx(HUMIDITY_METRICS_PCT)
 
     @staticmethod
+    def test_metrics_content_length_header(registry):
+        """GET /metrics sends the exact Content-Length and header name."""
+        mgr = make_manager(
+            (
+                "living",
+                FakeDevice().succeed(DeviceReading(temperature_celsius=TEMP_LIVING_C)),
+            )
+        )
+        register_metrics(mgr, registry=registry)
+        handler = make_metrics_handler(registry)
+        with serve(handler) as base:
+            status, text, headers = body(f"{base}/metrics")
+        assert status == HTTPStatus.OK
+        assert headers["Content-Length"] == str(len(text.encode("utf-8")))
+        assert "Content-Length" in headers
+
+    @staticmethod
     def test_metrics_returns_404_for_unknown_path(registry):
         """GET /metrics returns 404 for an unknown path."""
         mgr = make_manager(("living", FakeDevice().succeed()))
@@ -556,6 +588,23 @@ class TestInternalEndpoints:
         with serve(handler) as base:
             status, _, _ = body(f"{base}/readyz")
         assert status == HTTPStatus.OK
+
+    @staticmethod
+    def test_readyz_respond_headers_and_body():
+        """GET /readyz (all up) sends ``ok`` with exact header names/values."""
+        mgr = make_manager(
+            ("a", FakeDevice().succeed()),
+            ("b", FakeDevice().succeed()),
+        )
+        handler = make_internal_handler(mgr)
+        with serve(handler) as base:
+            status, text, headers = body(f"{base}/readyz")
+        assert status == HTTPStatus.OK
+        assert text == "ok"
+        assert headers["Content-Type"] == "text/plain; charset=utf-8"
+        assert headers["Content-Length"] == "2"
+        assert "Content-Type" in headers
+        assert "Content-Length" in headers
 
     @staticmethod
     def test_readyz_503_when_any_down():
@@ -669,6 +718,23 @@ class TestHttpRequestMetrics:
         )
 
     @staticmethod
+    def test_metrics_handler_records_duration(registry):
+        """The duration histogram records the request length, not a huge sum."""
+        mgr = make_manager(("a", FakeDevice().succeed()))
+        register_metrics(mgr, registry=registry)
+        handler = make_metrics_handler(registry)
+        with serve(handler) as base:
+            body(f"{base}/metrics")
+        total = get_value(
+            registry,
+            "mi_exporter_http_request_duration_seconds_sum",
+            {"method": "GET", "path": "/metrics"},
+        )
+        # A local request takes well under a minute; a `perf_counter()+start`
+        # mutation would yield ~2*timestamp (billions), so this distinguishes them.
+        assert total < MAX_REQUEST_DURATION_S
+
+    @staticmethod
     def test_counter_increments_per_request(registry):
         """The request counter increments once per request."""
         mgr = make_manager(("a", FakeDevice().succeed()))
@@ -715,6 +781,23 @@ class TestHttpRequestMetrics:
         assert get_value(
             registry, "mi_exporter_temperature_celsius", {"device": "living"}
         ) == pytest.approx(TEMP_LIVING_C)
+
+    @staticmethod
+    def test_http_metrics_help_text(registry):
+        """HTTP request metrics carry their exact HELP text."""
+        mgr = make_manager(("a", FakeDevice().succeed()))
+        register_metrics(mgr, registry=registry)
+        handler = make_metrics_handler(registry)
+        with serve(handler) as base:
+            _, text, _ = body(f"{base}/metrics")
+        assert (
+            "# HELP mi_exporter_http_requests_total "
+            "Total HTTP requests served by the /metrics endpoint."
+        ) in text
+        assert (
+            "# HELP mi_exporter_http_request_duration_seconds "
+            "Duration of HTTP requests served by the /metrics endpoint in seconds."
+        ) in text
 
     @staticmethod
     def test_lazily_bound_to_handler_registry(registry):
@@ -765,4 +848,69 @@ class TestHttpRequestMetrics:
         # Only r1 saw the request.
         assert get_value(
             r1, "mi_exporter_http_requests_total", {"method": "GET", "path": "/metrics"}
+        ) == pytest.approx(1.0)
+
+
+def _make_handler_instance(handler_cls):
+    """Build a minimal ``BaseHTTPRequestHandler`` instance for direct method calls.
+
+    ``command`` is left unset so callers exercise the ``command or "GET"``
+    fallback that a real HTTP dispatch always populates.
+    """
+    inst = handler_cls.__new__(handler_cls)
+    inst.command = None
+    inst.path = "/metrics"
+    inst.request_version = "HTTP/1.0"
+    inst.requestline = "GET /metrics HTTP/1.0"
+    inst.close_connection = True
+    inst.headers = {}
+    inst.wfile = io.BytesIO()
+
+    class _FakeServer:
+        server_name = "test"
+        server_port = 0
+
+        @staticmethod
+        def set_tcp_nodelay(_on):
+            pass
+
+    inst.server = _FakeServer()
+    return inst
+
+
+# --------------------------------------------------------------------------
+# _reading_value (value helper for the collector)
+# --------------------------------------------------------------------------
+class TestReadingValue:
+    """``_reading_value`` omits data for down devices and absent attributes."""
+
+    @staticmethod
+    def test_down_device_with_reading_omits_value():
+        """A down device yields no value even if a stale reading is present."""
+        snap = Snapshot(up=False, reading=DeviceReading(temperature_celsius=20.0))
+        assert _reading_value(snap, "temperature_celsius") is None
+
+    @staticmethod
+    def test_missing_attribute_returns_none():
+        """An attribute absent from the reading yields None (defensive)."""
+        snap = Snapshot(up=True, reading=object())
+        assert _reading_value(snap, "temperature_celsius") is None
+
+
+# --------------------------------------------------------------------------
+# Metrics handler: unset ``command`` falls back to a ``GET`` method label (O02)
+# --------------------------------------------------------------------------
+class TestMetricsHandlerCommandFallback:
+    """When ``command`` is unset, the recorded method label defaults to ``GET``."""
+
+    @staticmethod
+    def test_metrics_handler_default_method_when_command_empty(registry):
+        """``_record`` is called with ``GET`` even when ``command`` is unset."""
+        handler = make_metrics_handler(registry)
+        inst = _make_handler_instance(handler)
+        inst.do_GET()
+        assert get_value(
+            registry,
+            "mi_exporter_http_requests_total",
+            {"method": "GET", "path": "/metrics"},
         ) == pytest.approx(1.0)

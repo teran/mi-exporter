@@ -15,6 +15,7 @@ The miIO device is a fake (T03) — no network, no real device.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from dataclasses import FrozenInstanceError
@@ -355,3 +356,170 @@ class TestPollLogging:
         joined = "\n".join(r.getMessage() for r in caplog.records)
         assert token not in joined  # SEC02
         assert "bedroom" in joined
+
+
+# --------------------------------------------------------------------------
+# Mutation-killing coverage (hard gate C08PY): edge cases that distinguish
+# surviving mutants in poller.py.
+# --------------------------------------------------------------------------
+
+
+class TestPropertyCount:
+    """``_count_readings`` reports the exact number of parsed properties."""
+
+    @staticmethod
+    def test_success_log_reports_exact_property_count(caplog):
+        """A reading with one set field logs '(1 properties)' (kills 1->2, is not->is)."""
+        device = FakeDevice().succeed(DeviceReading(temperature_celsius=23.5))
+        poller = Poller(device=device, interval_s=1.0, key="living")
+        with caplog.at_level(logging.INFO, logger="mi_exporter.poller"):
+            poller.poll_once()
+        infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+        assert infos
+        assert "(1 properties)" in infos[0]
+
+
+class TestExplicitCache:
+    """A caller-supplied cache must actually receive the published snapshot."""
+
+    @staticmethod
+    def test_explicit_cache_is_used():
+        """An injected cache is updated by the poller (kills 'and False' mutant)."""
+        cache = Cache()
+        device = FakeDevice().succeed()
+        Poller(device=device, interval_s=1.0, cache=cache).poll_once()
+        assert cache.snapshot().up is True
+
+
+class TestRunLoop:
+    """The background loop must poll across multiple ticks (kills wait(None))."""
+
+    @staticmethod
+    def test_run_polls_repeatedly_across_ticks():
+        """A running poller reads the device more than once (kills wait(interval)->wait(None))."""
+        device = FakeDevice().succeed()
+        poller = Poller(device=device, interval_s=0.001)
+        try:
+            poller.start()
+            time.sleep(0.02)
+            assert device.read_calls > 1
+        finally:
+            poller.stop()
+
+
+class TestSnapshotTimestamp:
+    """Every published snapshot carries a non-None timestamp."""
+
+    @staticmethod
+    def test_failure_snapshot_has_timestamp():
+        """A failed poll still records a timestamp (kills timestamp=None/removed)."""
+        device = FakeDevice().fail()
+        snap = Poller(device=device, interval_s=1.0).poll_once()
+        assert snap.timestamp is not None
+
+    @staticmethod
+    def test_success_snapshot_has_timestamp():
+        """A successful poll records a timestamp (kills timestamp=None/removed)."""
+        device = FakeDevice().succeed()
+        snap = Poller(device=device, interval_s=1.0).poll_once()
+        assert snap.timestamp is not None
+
+
+class TestSnapshotConstruction:
+    """The failure snapshot is built with an explicit ``reading=None``."""
+
+    @staticmethod
+    def test_failure_snapshot_passes_reading_none(monkeypatch):
+        """Failure path passes ``reading=None`` explicitly (kills removed-kwarg mutant)."""
+        recorded: list[dict] = []
+        real = Snapshot
+
+        def fake(*args, **kwargs):
+            recorded.append(kwargs)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr("mi_exporter.poller.Snapshot", fake)
+        Poller(device=FakeDevice().fail(), interval_s=1.0).poll_once()
+        assert any("reading" in k and k["reading"] is None for k in recorded)
+
+
+class TestLogMessageFormats:
+    """Log messages keep their exact ``device <key>`` prefix and sane duration."""
+
+    @staticmethod
+    def test_success_log_message_prefix(caplog):
+        """The success log starts with 'device ' (kills XX-prefix mutant)."""
+        device = FakeDevice().succeed()
+        poller = Poller(device=device, interval_s=1.0, key="living")
+        with caplog.at_level(logging.INFO, logger="mi_exporter.poller"):
+            poller.poll_once()
+        infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+        assert infos
+        assert infos[0].startswith("device ")
+
+    @staticmethod
+    def test_failure_warning_message_prefix(caplog):
+        """The failure warning starts with 'device ' (kills XX-prefix mutant)."""
+        device = FakeDevice().fail()
+        poller = Poller(device=device, interval_s=1.0, key="bedroom")
+        with caplog.at_level(logging.WARNING, logger="mi_exporter.poller"):
+            poller.poll_once()
+        warns = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert warns
+        assert warns[0].startswith("device ")
+
+    @staticmethod
+    def test_success_log_reports_small_duration(caplog):
+        """The success log reports a sub-second duration (kills -start->+start)."""
+        device = FakeDevice().succeed()
+        poller = Poller(device=device, interval_s=1.0, key="living")
+        with caplog.at_level(logging.INFO, logger="mi_exporter.poller"):
+            poller.poll_once()
+        infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+        assert infos
+        m = re.search(r"succeeded in ([\d.]+)s", infos[0])
+        assert m is not None
+        assert float(m.group(1)) < 1.0
+
+
+class TestThreadLifecycle:
+    """The background thread is a daemon with a stable name; stop clears it."""
+
+    @staticmethod
+    def test_start_creates_daemon_named_thread():
+        """The poller thread is a daemon named 'mi-exporter-poller' (kills daemon/name mutants)."""
+        poller = Poller(device=FakeDevice().succeed(), interval_s=0.01)
+        poller.start()
+        try:
+            thread = poller._thread
+            assert thread is not None
+            assert thread.daemon is True
+            assert thread.name == "mi-exporter-poller"
+        finally:
+            poller.stop()
+
+    @staticmethod
+    def test_stop_sets_thread_to_none():
+        """``stop`` clears the thread reference (kills 'is None'/'=""' mutants)."""
+        poller = Poller(device=FakeDevice().succeed(), interval_s=0.01)
+        poller.start()
+        time.sleep(0.01)
+        poller.stop()
+        assert poller._thread is None
+
+    @staticmethod
+    def test_stop_joins_with_interval_bounded_timeout():
+        """``stop`` joins the thread with the interval-derived timeout (kills timeout mutants)."""
+        interval_s = 0.5
+        poller = Poller(device=FakeDevice().succeed(), interval_s=interval_s)
+        poller.start()
+        real_join = poller._thread.join
+        recorded: dict = {}
+
+        def spy(timeout=None):
+            recorded["timeout"] = timeout
+            return real_join(timeout=timeout)
+
+        poller._thread.join = spy
+        poller.stop()
+        assert recorded.get("timeout") == pytest.approx(max(interval_s + 1.0, 1.0))

@@ -81,6 +81,11 @@ COERCE_FLOAT_VALUE = 12.75
 
 FRACTIONAL_TIMEOUT_S = 7.7
 FRACTIONAL_TIMEOUT_INT = 7
+DEFAULT_TIMEOUT_INT = 5
+LOOKUP_SIID = 3
+LOOKUP_PIID = 8
+LOOKUP_VALUE_A = 10
+LOOKUP_VALUE_B = 20
 
 
 class FakeAirPurifier:
@@ -111,6 +116,7 @@ class FakeAirPurifier:
         """Return the configured values, raising the configured error if any."""
         self.get_properties_calls += 1
         self.last_kwargs = kwargs
+        self.last_props = props
         if self._error is not None:
             raise self._error
         if self._values is not None:
@@ -428,7 +434,7 @@ class TestCoercers:
         assert coerce_int(str(COERCE_INT_VALUE)) == COERCE_INT_VALUE
         assert coerce_int(f"{COERCE_INT_VALUE}.0") == COERCE_INT_VALUE
 
-    @pytest.mark.parametrize("bad", [None, "x", 1.5, math.nan, math.inf, object()])
+    @pytest.mark.parametrize("bad", [None, "x", "1.5", "-2.5", 1.5, math.nan, math.inf, object()])
     @staticmethod
     def test_coerce_int_garbage_is_none(bad):
         """Garbage input is coerced to ``None``."""
@@ -506,3 +512,114 @@ class TestReadUnmappedModel:
         assert fake_airpurifier["instance"].get_properties_calls == 1
         assert reading.temperature_celsius == pytest.approx(TEMP_C)
         assert reading.power == POWER
+
+
+# --------------------------------------------------------------------------
+# Guards added by @qa to kill surviving mutations in device.py
+# --------------------------------------------------------------------------
+class TestMutationGuards:
+    """Additional edge/error tests to eliminate surviving mutants."""
+
+    @staticmethod
+    def test_default_timeout_is_5_seconds(fake_airpurifier):
+        """The default timeout is exactly 5 s (kills timeout-default mutant)."""
+        MiDevice(ip="10.0.0.9", token="b" * 32)
+        assert fake_airpurifier["instance"].timeout == DEFAULT_TIMEOUT_INT
+
+    @staticmethod
+    def test_read_passes_property_map_as_props(fake_airpurifier):
+        """``get_properties`` receives the exact (siid, piid) property map."""
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32)
+        fake_airpurifier["instance"].set_values(make_valid_values())
+        dev.read()
+        inst = fake_airpurifier["instance"]
+        expected = [{"siid": siid, "piid": piid} for _, siid, piid in AIR_PURIFIER_PROPERTY_MAP]
+        assert inst.last_props == expected
+
+    @staticmethod
+    def test_transport_error_message_preserves_cause(fake_airpurifier):
+        """The DeviceError message includes the underlying transport error."""
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32)
+        fake_airpurifier["instance"].set_error(OSError("no route to host"))
+        with pytest.raises(DeviceError) as excinfo:
+            dev.read()
+        assert "no route to host" in str(excinfo.value)
+
+    @staticmethod
+    def test_humidity_zero_is_accepted(fake_airpurifier):
+        """Humidity of exactly 0 % is a valid reading (kills lower-bound mutants)."""
+        vals = make_valid_values()
+        vals[1] = {"siid": 3, "piid": 7, "value": 0}
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32)
+        fake_airpurifier["instance"].set_values(vals)
+        assert dev.read().humidity_percent == pytest.approx(0.0)
+
+    @staticmethod
+    def test_humidity_100_is_accepted(fake_airpurifier):
+        """Humidity of exactly 100 % is a valid reading (kills upper-bound mutant)."""
+        vals = make_valid_values()
+        vals[1] = {"siid": 3, "piid": 7, "value": 100}
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32)
+        fake_airpurifier["instance"].set_values(vals)
+        assert dev.read().humidity_percent == pytest.approx(100.0)
+
+    @staticmethod
+    def test_item_missing_one_key_is_ignored(fake_airpurifier):
+        """A response item with a missing siid/piid is ignored (kills or-mutant)."""
+        # The first item omits "piid" (siid=3, piid=None). Under the correct
+        # `and` condition it is skipped, so temperature stays None.
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32)
+        fake_airpurifier["instance"].set_values([{"siid": 3, "piid": None, "value": TEMP_C}])
+        assert dev.read().temperature_celsius is None
+
+    @staticmethod
+    def test_item_missing_other_key_is_ignored(fake_airpurifier):
+        """A response item with siid=None and piid present is ignored."""
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32)
+        fake_airpurifier["instance"].set_values([{"siid": None, "piid": 8, "value": TEMP_C}])
+        assert dev.read().temperature_celsius is None
+
+
+# --------------------------------------------------------------------------
+# _lookup_value: pure response-item matcher used by read()
+# --------------------------------------------------------------------------
+class TestLookupValue:
+    """``_lookup_value`` picks the matching item value, else ``None``."""
+
+    @staticmethod
+    def test_lookup_returns_last_matching_value():
+        """The last matching item's value is returned."""
+        raw = [
+            {"siid": 3, "piid": 8, "value": 10},
+            {"siid": 3, "piid": 8, "value": 20},
+            {"siid": 4, "piid": 3, "value": 30},
+        ]
+        assert device_module._lookup_value(raw, LOOKUP_SIID, LOOKUP_PIID) == LOOKUP_VALUE_B
+
+    @staticmethod
+    def test_lookup_no_match_returns_none():
+        """No matching item yields ``None`` (kills result-default mutant)."""
+        raw = [{"siid": 3, "piid": 8, "value": 10}]
+        assert device_module._lookup_value(raw, 9, 9) is None
+
+    @staticmethod
+    def test_lookup_non_list_returns_none():
+        """A non-list response yields ``None``."""
+        assert device_module._lookup_value(None, LOOKUP_SIID, LOOKUP_PIID) is None
+        assert device_module._lookup_value({"siid": 3}, LOOKUP_SIID, LOOKUP_PIID) is None
+
+    @staticmethod
+    def test_lookup_ignores_non_dict_items():
+        """Non-dict items are skipped."""
+        raw = [{"siid": 3, "piid": 8, "value": 10}, "garbage", 42]
+        assert device_module._lookup_value(raw, LOOKUP_SIID, LOOKUP_PIID) == LOOKUP_VALUE_A
+        assert device_module._lookup_value(["garbage", 42], LOOKUP_SIID, LOOKUP_PIID) is None
+
+    @staticmethod
+    def test_lookup_partial_match_is_ignored():
+        """An item matching only siid or only piid is not returned."""
+        raw = [
+            {"siid": 3, "piid": 999, "value": 10},
+            {"siid": 999, "piid": 8, "value": 11},
+        ]
+        assert device_module._lookup_value(raw, LOOKUP_SIID, LOOKUP_PIID) is None
