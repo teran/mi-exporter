@@ -98,7 +98,7 @@ LAN UDP). It does not accept arbitrary targets (S19).
 Layered layout (composition root over isolated domain / application /
 infrastructure), enforced by `import-linter` (A03/C07PY):
 
-```
+```text
 mi-exporter/
 ├── pyproject.toml            # uv project metadata
 ├── uv.lock                   # committed lockfile (S13/S24)
@@ -218,7 +218,7 @@ mi-exporter/
 
 **Domain threat model — trust zones & boundaries**
 
-```
+```text
 [vmagent / scraper] --(HTTP /metrics)--> [exporter process] --(UDP miIO:54321, AES-token)--> [Xiaomi device]
         zone A  (trusted LAN, read-only scrape)        zone B (exporter, holds token)         zone C (device, untrusted)
 ```
@@ -231,6 +231,7 @@ mi-exporter/
   plaintext.
 
 Realistic attackers:
+
 - A **compromised/malicious LAN device** (zone C) returning malformed or
   hostile miIO responses → must be parsed defensively (S17/S25).
 - A **rogue LAN host** trying to scrape `/metrics` (zone A) → read-only, low
