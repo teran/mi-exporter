@@ -33,7 +33,10 @@ PUSH ?= false
 
 PLATFORMS ?= linux/amd64,linux/arm64
 
-.PHONY: build container-image test lint mutation fmt clean
+.PHONY: all build container-image test lint mutation fmt clean
+
+## Default target — build the project.
+all: build
 
 ## Build the project into dist/ (sdist + wheel).
 build:
