@@ -140,16 +140,16 @@ jobs:
           fi
           IFS=,; echo "tags=${TAGS[*]}" >> "$GITHUB_OUTPUT"
 
-      - name: login container registry
+      - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
-          registry: ${{ vars.IMAGE_REGISTRY }}
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: build & push image (make container-image push=true)
         env:
-          IMAGE: ${{ format('{0}/{1}', vars.IMAGE_REGISTRY, vars.IMAGE_REPO) }}
+          IMAGE: ghcr.io/teran/mi-exporter
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
           PUSH: "true"
         run: make container-image
