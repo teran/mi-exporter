@@ -83,7 +83,7 @@ lint:
 
 ## Mutation testing gate via mutmut (C08PY). Hard gate: no surviving mutants.
 mutation:
-	@mutmut run --paths-to-mutate src/mi_exporter
+	@mutmut run
 	@mutmut export-cicd-stats
 	@python -c "import json; d=json.load(open('mutants/mutmut-cicd-stats.json')); s=int(d.get('survived', 0)); print('no surviving mutants' if s == 0 else f'ERROR: {s} surviving mutants'); exit(1 if s else 0)"
 

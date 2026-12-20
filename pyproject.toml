@@ -95,7 +95,7 @@ ignore = ["incorrect-blank-line-before-class-docstring", "multiline-docstring-su
 "tests/*" = ["assert", "hardcoded-bind-all-interfaces", "hardcoded-password-string", "hardcoded-password-argument", "suspicious-url-open-usage", "request-without-timeout", "subprocess-without-shell-equals-true"]
 
 [tool.mutmut]
-paths_to_mutate = "src/mi_exporter"
+source_paths = ["src/mi_exporter"]
 runner = "python -m pytest -x -q"
 
 # Documented bandit exceptions (C05PY) — findings are FIXED or suppressed with
