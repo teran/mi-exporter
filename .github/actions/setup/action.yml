@@ -1,9 +1,8 @@
 name: setup
-description: Checkout, install uv + pinned Python, sync deps, expose venv bin
+description: Install uv + pinned Python, sync deps, expose venv bin
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@v4
     - uses: astral-sh/setup-uv@v5
       with:
         python-version: "3.14"

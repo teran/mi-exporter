@@ -34,6 +34,7 @@ jobs:
     name: lint (make lint)
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - run: make lint
 
@@ -69,6 +70,7 @@ jobs:
         uses: Uno-Takashi/checkmake-action@main
         with:
           makefile: Makefile
+          config: checkmake.ini
 
   # Dedicated hard-gate job — secret scan (C03). NOT part of the interface (R07/N31).
   gitleaks:
@@ -86,6 +88,7 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - run: make test
 
@@ -95,6 +98,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - run: make mutation
 
@@ -104,6 +108,7 @@ jobs:
     needs: mutation
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - run: make build
       - uses: actions/upload-artifact@v4
@@ -119,6 +124,7 @@ jobs:
       contents: write
       packages: write
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
 
       - name: image tags (R03/R04)
