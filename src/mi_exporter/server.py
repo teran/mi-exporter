@@ -123,6 +123,50 @@ def _parse_addr(addr: str) -> tuple[str, int]:
     return (host or "0.0.0.0", int(port))  # ruff: ignore[hardcoded-bind-all-interfaces] by design
 
 
+class _HttpMetrics:
+    """The SPEC O02 request metrics bound to one registry.
+
+    A small holder so both the Counter and the Histogram can be returned and
+    reused as a pair, keeping ``make_metrics_handler`` idempotent.
+    """
+
+    __slots__ = ("request_duration", "requests")
+
+    def __init__(self, requests: Counter, request_duration: Histogram) -> None:
+        """Store the bound request Counter and duration Histogram."""
+        self.requests = requests
+        self.request_duration = request_duration
+
+
+# One metrics pair per registry. Reusing the pair makes ``make_metrics_handler``
+# idempotent: a second call with the same registry returns the already-registered
+# metrics instead of registering duplicates (SPEC O02, C02 mutation-test gate).
+_HTTP_METRICS_CACHE: dict[CollectorRegistry, _HttpMetrics] = {}
+_HTTP_METRICS_LOCK = threading.Lock()
+
+
+def _get_http_metrics(registry: CollectorRegistry) -> _HttpMetrics:
+    """Return the SPEC O02 request metrics for ``registry``, creating them once."""
+    with _HTTP_METRICS_LOCK:
+        metrics = _HTTP_METRICS_CACHE.get(registry)
+        if metrics is None:
+            requests_metric = Counter(
+                "mi_exporter_http_requests_total",
+                "Total HTTP requests served by the /metrics endpoint.",
+                ("method", "path"),
+                registry=registry,
+            )
+            request_duration_metric = Histogram(
+                "mi_exporter_http_request_duration_seconds",
+                "Duration of HTTP requests served by the /metrics endpoint in seconds.",
+                ("method", "path"),
+                registry=registry,
+            )
+            metrics = _HttpMetrics(requests_metric, request_duration_metric)
+            _HTTP_METRICS_CACHE[registry] = metrics
+        return metrics
+
+
 def make_metrics_handler(registry: CollectorRegistry = REGISTRY) -> type[BaseHTTPRequestHandler]:
     """Return a handler serving ``/metrics`` via native ``generate_latest``.
 
@@ -133,18 +177,9 @@ def make_metrics_handler(registry: CollectorRegistry = REGISTRY) -> type[BaseHTT
     output. Every served request — success and 404 alike — is counted and timed
     (SPEC O02).
     """
-    requests_metric = Counter(
-        "mi_exporter_http_requests_total",
-        "Total HTTP requests served by the /metrics endpoint.",
-        ("method", "path"),
-        registry=registry,
-    )
-    request_duration_metric = Histogram(
-        "mi_exporter_http_request_duration_seconds",
-        "Duration of HTTP requests served by the /metrics endpoint in seconds.",
-        ("method", "path"),
-        registry=registry,
-    )
+    metrics = _get_http_metrics(registry)
+    requests_metric = metrics.requests
+    request_duration_metric = metrics.request_duration
 
     class MetricsHandler(BaseHTTPRequestHandler):
         # Bound metrics, attached as class attributes so tests can inspect them.

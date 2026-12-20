@@ -727,3 +727,42 @@ class TestHttpRequestMetrics:
         make_metrics_handler(registry)
         after = generate_latest(registry).decode()
         assert "mi_exporter_http_requests_total" in after
+
+    @staticmethod
+    def test_make_metrics_handler_is_idempotent(registry):
+        """Repeated ``make_metrics_handler`` with one registry never duplicates metrics."""
+        # Regression: a second call with the same registry used to raise
+        # prometheus_client.registry.DuplicateTimeseries, breaking `make mutation`.
+        first = make_metrics_handler(registry)
+        second = make_metrics_handler(registry)  # must not raise
+        # Both handlers share the same already-registered metric objects.
+        assert first.requests is second.requests
+        assert first.request_duration is second.request_duration
+        # Metrics still count correctly after repeated construction (SPEC O02).
+        mgr = make_manager(
+            (
+                "living",
+                FakeDevice().succeed(DeviceReading(temperature_celsius=TEMP_LIVING_C)),
+            )
+        )
+        register_metrics(mgr, registry=registry)
+        with serve(second) as base:
+            body(f"{base}/metrics")
+        assert get_value(
+            registry, "mi_exporter_http_requests_total", {"method": "GET", "path": "/metrics"}
+        ) == pytest.approx(1.0)
+
+    @staticmethod
+    def test_distinct_registries_get_independent_metrics():
+        """Two different registries each get their own request metrics."""
+        r1 = CollectorRegistry()
+        r2 = CollectorRegistry()
+        h1 = make_metrics_handler(r1)
+        h2 = make_metrics_handler(r2)
+        assert h1.requests is not h2.requests
+        with serve(h1) as base:
+            body(f"{base}/metrics")
+        # Only r1 saw the request.
+        assert get_value(
+            r1, "mi_exporter_http_requests_total", {"method": "GET", "path": "/metrics"}
+        ) == pytest.approx(1.0)
