@@ -163,6 +163,20 @@ def coerce_int(value: Any) -> int | None:
     return None
 
 
+def _lookup_value(raw: Any, siid: int, piid: int) -> Any:
+    """Return the last raw item's value matching ``(siid, piid)``, else ``None``.
+
+    A malformed item (missing or wrong siid/piid) simply never matches, so it is
+    ignored without ever producing a ``None``-keyed entry (S17/S25).
+    """
+    result: Any = None
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and item.get("siid") == siid and item.get("piid") == piid:
+                result = item.get("value")
+    return result
+
+
 class MiDevice:
     """Thin, I/O-free-at-construction wrapper around an ``AirPurifierMiot`` client."""
 
@@ -191,18 +205,9 @@ class MiDevice:
         except (DeviceException, OSError) as exc:
             raise DeviceError(f"failed to read device properties: {exc}") from exc
 
-        values: dict[tuple[int, int], Any] = {}
-        if isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, dict):
-                    siid = item.get("siid")
-                    piid = item.get("piid")
-                    if siid is not None and piid is not None:
-                        values[siid, piid] = item.get("value")
-
         kwargs: dict[str, Any] = {}
         for metric, siid, piid in self._spec.property_map:
-            value = values.get((siid, piid))
+            value = _lookup_value(raw, siid, piid)
             if metric == "humidity_percent":
                 parsed = coerce_float(value)
                 kwargs[metric] = (

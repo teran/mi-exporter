@@ -117,8 +117,6 @@ def register_metrics(
 
 def _parse_addr(addr: str) -> tuple[str, int]:
     """Split a ``host:port`` (or ``:port``) address into a socket pair."""
-    if addr.startswith(":"):
-        return ("0.0.0.0", int(addr[1:]))  # ruff: ignore[hardcoded-bind-all-interfaces] by design
     host, _, port = addr.rpartition(":")
     return (host or "0.0.0.0", int(port))  # ruff: ignore[hardcoded-bind-all-interfaces] by design
 

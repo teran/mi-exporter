@@ -23,6 +23,8 @@ TOKEN_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 
 DEFAULT_MODEL = "zhimi.airpurifier.mb3"
 
+EMPTY_STR = ""
+
 
 class ConfigError(Exception):
     """Raised when the environment does not describe a valid configuration."""
@@ -159,7 +161,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     has_devices = bool(devices_raw)
     legacy_ip = env.get("XIAOMI_IP", "")
     legacy_token = env.get("XIAOMI_TOKEN", "")
-    has_legacy = bool(legacy_ip) or bool(legacy_token)
+    has_legacy = (legacy_ip != EMPTY_STR) or (legacy_token != EMPTY_STR)
 
     if has_devices and has_legacy:
         raise ConfigError("XIAOMI_DEVICES cannot be combined with XIAOMI_IP/XIAOMI_TOKEN")
