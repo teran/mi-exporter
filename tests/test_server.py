@@ -71,7 +71,7 @@ HUMIDITY_LIVING_PCT = 40.0
 HUMIDITY_BEDROOM_PCT = 35.0
 HUMIDITY_METRICS_PCT = 44.0
 TEMP_SCRAPE_C = 18.0
-GAUGE_ATTRS_COUNT = 11
+GAUGE_ATTRS_COUNT = 21
 TWO_REQUESTS = 2.0
 # Any local request completes well under a minute; a `perf_counter()+start`
 # mutation would record ~2*timestamp (billions), so this bound distinguishes them.
@@ -914,3 +914,179 @@ class TestMetricsHandlerCommandFallback:
             "mi_exporter_http_requests_total",
             {"method": "GET", "path": "/metrics"},
         ) == pytest.approx(1.0)
+
+
+# --------------------------------------------------------------------------
+# Pet-feeder model (mmgg.feeder.inland) — SPEC §9 extension
+# --------------------------------------------------------------------------
+PET_FEEDER_DEVICE = "feeder"
+
+PET_FEEDER_SPEC_METRICS: set[str] = {
+    "mi_exporter_fault",
+    "mi_exporter_pet_food_left_level",
+    "mi_exporter_indicator_light",
+    "mi_exporter_desiccant_left_time",
+    "mi_exporter_outfood_num",
+    "mi_exporter_outfood_id",
+    "mi_exporter_food_status",
+    "mi_exporter_outlet_status",
+    "mi_exporter_door_status",
+    "mi_exporter_key_lock",
+    "mi_exporter_clean_time",
+}
+
+# Metrics that must NEVER appear — the real device reports an error for them.
+PET_FEEDER_FORBIDDEN: set[str] = {"mi_exporter_led_control", "mi_exporter_country_code"}
+
+
+def _full_pet_feeder_reading() -> DeviceReading:
+    """Return a reading with every pet-feeder property present (non-None)."""
+    return DeviceReading(
+        fault=0,
+        pet_food_left_level=60,
+        indicator_light=1,
+        desiccant_left_time=120,
+        outfood_num=3,
+        outfood_id=5,
+        food_status=1,
+        outlet_status=1,
+        door_status=0,
+        key_lock=0,
+        clean_time=42,
+    )
+
+
+class TestPetFeederCollector:
+    """The DeviceCollector exposes the pet-feeder gauge surface (SPEC §9)."""
+
+    @staticmethod
+    def test_pet_feeder_device_exposes_all_gauge_families(registry):
+        """A registered pet-feeder device exposes every pet-feeder gauge family."""
+        mgr = make_manager((PET_FEEDER_DEVICE, FakeDevice().succeed(_full_pet_feeder_reading())))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        names = {parse_sample(ln)[0] for ln in metric_lines(text)}
+        assert names >= PET_FEEDER_SPEC_METRICS
+
+    @staticmethod
+    def test_pet_feeder_gauges_carry_device_label(registry):
+        """Each pet-feeder gauge carries the device label."""
+        mgr = make_manager((PET_FEEDER_DEVICE, FakeDevice().succeed(_full_pet_feeder_reading())))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        for name in PET_FEEDER_SPEC_METRICS:
+            assert has_sample(text, name, labels={"device": PET_FEEDER_DEVICE}), name
+
+    @staticmethod
+    def test_pet_feeder_metric_values(registry):
+        """The pet-feeder gauge values reflect the reading."""
+        mgr = make_manager((PET_FEEDER_DEVICE, FakeDevice().succeed(_full_pet_feeder_reading())))
+        register_metrics(mgr, registry=registry)
+        assert get_value(
+            registry, "mi_exporter_pet_food_left_level", {"device": PET_FEEDER_DEVICE}
+        ) == pytest.approx(60.0)
+        assert get_value(
+            registry, "mi_exporter_desiccant_left_time", {"device": PET_FEEDER_DEVICE}
+        ) == pytest.approx(120.0)
+        assert get_value(
+            registry, "mi_exporter_clean_time", {"device": PET_FEEDER_DEVICE}
+        ) == pytest.approx(42.0)
+        assert get_value(
+            registry, "mi_exporter_fault", {"device": PET_FEEDER_DEVICE}
+        ) == pytest.approx(0.0)
+
+    @staticmethod
+    def test_absent_pet_feeder_metric_is_omitted(registry):
+        """A property a pet-feeder device lacks is omitted (no misleading 0)."""
+        mgr = make_manager(
+            (PET_FEEDER_DEVICE, FakeDevice().succeed(DeviceReading(pet_food_left_level=60)))
+        )
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        vals = sample_values(text)
+        assert vals["mi_exporter_pet_food_left_level", PET_FEEDER_DEVICE] == pytest.approx(60.0)
+        # An air-purifier-only metric is absent for this device...
+        assert ("mi_exporter_temperature_celsius", PET_FEEDER_DEVICE) not in vals
+        # ...and a pet-feeder metric not produced is also omitted (not zeroed).
+        assert ("mi_exporter_indicator_light", PET_FEEDER_DEVICE) not in vals
+
+    @staticmethod
+    def test_no_led_control_or_country_code_family(registry):
+        """The broken led_control/country_code families never appear."""
+        mgr = make_manager((PET_FEEDER_DEVICE, FakeDevice().succeed(_full_pet_feeder_reading())))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        for forbidden in PET_FEEDER_FORBIDDEN:
+            assert forbidden not in text, f"forbidden family {forbidden} present"
+
+    @staticmethod
+    def test_pet_feeder_enum_legend_help(registry):
+        """Pet-feeder enum metrics carry their legend HELP text."""
+        mgr = make_manager((PET_FEEDER_DEVICE, FakeDevice().succeed(_full_pet_feeder_reading())))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        assert (
+            "# HELP mi_exporter_pet_food_left_level Device property pet_food_left_level "
+            "(pet food level 0=Normal, 1=Low, 2=Empty)."
+        ) in text
+        assert (
+            "# HELP mi_exporter_food_status Device property food_status (food status 0..2)."
+        ) in text
+        assert (
+            "# HELP mi_exporter_door_status Device property door_status "
+            "(door status 0=closed, 1=open)."
+        ) in text
+        assert (
+            "# HELP mi_exporter_outlet_status Device property outlet_status "
+            "(outlet status 0=off, 1=on)."
+        ) in text
+        assert (
+            "# HELP mi_exporter_key_lock Device property key_lock (key lock 0=unlocked, 1=locked)."
+        ) in text
+        # Non-enum pet-feeder metrics keep the generic help.
+        assert "# HELP mi_exporter_clean_time" in text
+
+
+class TestPetFeederEndToEnd:
+    """Pet-feeder model end-to-end: MiDevice -> Poller -> exposition (SPEC §9)."""
+
+    @staticmethod
+    def test_pet_feeder_model_exposes_gauges_through_full_path(registry, monkeypatch):
+        """A full MiDevice->Poller path for a pet feeder exposes its gauges."""
+        fake_values = [
+            {"siid": 2, "piid": 1, "value": 0},
+            {"siid": 2, "piid": 6, "value": 60},
+            {"siid": 3, "piid": 1, "value": 1},
+            {"siid": 11, "piid": 2, "value": 120},
+            {"siid": 4, "piid": 4, "value": 3},
+            {"siid": 4, "piid": 5, "value": 5},
+            {"siid": 4, "piid": 7, "value": 1},
+            {"siid": 4, "piid": 8, "value": 1},
+            {"siid": 4, "piid": 9, "value": 0},
+            {"siid": 6, "piid": 1, "value": 0},
+            {"siid": 8, "piid": 1, "value": 42},
+        ]
+
+        class Fake:
+            """Fake miio client returning pet-feeder values."""
+
+            def __init__(self, ip, token, timeout, **kwargs):
+                pass
+
+            @staticmethod
+            def get_properties(props, **kwargs):
+                return fake_values
+
+        monkeypatch.setattr(device_module, "AirPurifierMiot", Fake)
+
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model="mmgg.feeder.inland")
+        mgr = make_manager((PET_FEEDER_DEVICE, dev))
+        register_metrics(mgr, registry=registry)
+        text = generate_latest(registry).decode("utf-8")
+        vals = sample_values(text)
+        assert vals["mi_exporter_up", PET_FEEDER_DEVICE] == pytest.approx(UP)
+        assert vals["mi_exporter_pet_food_left_level", PET_FEEDER_DEVICE] == pytest.approx(60.0)
+        assert vals["mi_exporter_clean_time", PET_FEEDER_DEVICE] == pytest.approx(42.0)
+        # The broken properties are never exposed.
+        assert "mi_exporter_led_control" not in text
+        assert "mi_exporter_country_code" not in text

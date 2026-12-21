@@ -24,6 +24,7 @@ __all__ = [
     "AIR_PURIFIER_PROPERTY_MAP",
     "EMPTY_MODEL_SPEC",
     "MODEL_REGISTRY",
+    "PET_FEEDER_PROPERTY_MAP",
     "PROPERTY_MAP",
     "DeviceError",
     "DeviceReading",
@@ -54,6 +55,24 @@ AIR_PURIFIER_PROPERTY_MAP: tuple[tuple[str, int, int], ...] = (
 # purifier property map (SPEC §9). New code should use the model registry.
 PROPERTY_MAP: list[tuple[str, int, int]] = list(AIR_PURIFIER_PROPERTY_MAP)
 
+# Pet-feeder family: mmgg.feeder.inland (SPEC §9 extension). These (siid, piid)
+# were verified to return code=0 on the real device. ``led_control`` (9/1) and
+# ``country_code`` (9/13) return error codes (2550 / -4004) and are
+# intentionally NOT mapped.
+PET_FEEDER_PROPERTY_MAP: tuple[tuple[str, int, int], ...] = (
+    ("fault", 2, 1),
+    ("pet_food_left_level", 2, 6),
+    ("indicator_light", 3, 1),
+    ("desiccant_left_time", 11, 2),
+    ("outfood_num", 4, 4),
+    ("outfood_id", 4, 5),
+    ("food_status", 4, 7),
+    ("outlet_status", 4, 8),
+    ("door_status", 4, 9),
+    ("key_lock", 6, 1),
+    ("clean_time", 8, 1),
+)
+
 
 class ModelSpec(NamedTuple):
     """The MIoT property map a single device model exposes (SPEC §9)."""
@@ -70,7 +89,8 @@ _AIR_PURIFIER_MODELS: tuple[str, ...] = (
 )
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
-    model: ModelSpec(property_map=AIR_PURIFIER_PROPERTY_MAP) for model in _AIR_PURIFIER_MODELS
+    **{model: ModelSpec(property_map=AIR_PURIFIER_PROPERTY_MAP) for model in _AIR_PURIFIER_MODELS},
+    "mmgg.feeder.inland": ModelSpec(property_map=PET_FEEDER_PROPERTY_MAP),
 }
 
 # An unknown model is unmapped: it exposes availability only (no property
@@ -124,6 +144,17 @@ class DeviceReading:
     mode: int | None = None
     fault: int | None = None
     use_time_hours: float | None = None
+    # Pet-feeder family (mmgg.feeder.inland): all integer-valued (SPEC §9).
+    pet_food_left_level: int | None = None
+    indicator_light: int | None = None
+    desiccant_left_time: int | None = None
+    outfood_num: int | None = None
+    outfood_id: int | None = None
+    food_status: int | None = None
+    outlet_status: int | None = None
+    door_status: int | None = None
+    key_lock: int | None = None
+    clean_time: int | None = None
 
 
 def coerce_float(value: Any) -> float | None:

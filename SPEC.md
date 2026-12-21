@@ -357,6 +357,30 @@ Exposed on `/metrics`, one gauge per property. Baseline for
 The set is **model-driven**; other devices (pet feeders, humidifiers) map their
 own MIoT properties onto the same gauge-family naming.
 
+#### Pet-feeder model — `mmgg.feeder.inland`
+
+The pet-feeder family registers its own property map. The following (siid, piid)
+were **verified against the real device** (return `code=0`); all values are
+integers. `led_control` (9/1) and `country_code` (9/13) report error codes on
+the real device and are **intentionally NOT mapped**:
+
+| Metric | Source (siid/piid) | Unit |
+|---|---|---|
+| `mi_exporter_fault` | 2/1 | code |
+| `mi_exporter_pet_food_left_level` | 2/6 | 0=Normal, 1=Low, 2=Empty |
+| `mi_exporter_indicator_light` | 3/1 | 0/1 |
+| `mi_exporter_desiccant_left_time` | 11/2 | days |
+| `mi_exporter_outfood_num` | 4/4 | count |
+| `mi_exporter_outfood_id` | 4/5 | id |
+| `mi_exporter_food_status` | 4/7 | 0..2 |
+| `mi_exporter_outlet_status` | 4/8 | 0/1 |
+| `mi_exporter_door_status` | 4/9 | 0=closed, 1=open |
+| `mi_exporter_key_lock` | 6/1 | 0=unlocked, 1=locked |
+| `mi_exporter_clean_time` | 8/1 | days |
+
+A device whose model is unmapped (e.g. an unknown pet-feeder variant) exposes
+**availability only** (`mi_exporter_up`) and performs no property reads.
+
 ## 10. CI/CD
 
 - **Provider (R06)**: GitHub Actions (`github.com/teran/mi-exporter`).

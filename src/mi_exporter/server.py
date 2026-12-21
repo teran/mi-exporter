@@ -45,6 +45,12 @@ _ENUM_LEGENDS: dict[str, str] = {
     "mi_exporter_power": "power state 0=off, 1=on",
     "mi_exporter_mode": "mode 0=Auto, 1=Silent, 2=Favorite, 3=Fan",
     "mi_exporter_fault": "fault code, 0=none",
+    # Pet-feeder family (mmgg.feeder.inland), SPEC §9 extension.
+    "mi_exporter_pet_food_left_level": "pet food level 0=Normal, 1=Low, 2=Empty",
+    "mi_exporter_food_status": "food status 0..2",
+    "mi_exporter_door_status": "door status 0=closed, 1=open",
+    "mi_exporter_outlet_status": "outlet status 0=off, 1=on",
+    "mi_exporter_key_lock": "key lock 0=unlocked, 1=locked",
 }
 
 

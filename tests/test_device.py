@@ -61,6 +61,23 @@ EXPECTED_METRICS = {
     "use_time_hours",
 }
 
+# Pet-feeder model (mmgg.feeder.inland) metric names (SPEC §9 extension).
+EXPECTED_PET_FEEDER_METRICS = {
+    "fault",
+    "pet_food_left_level",
+    "indicator_light",
+    "desiccant_left_time",
+    "outfood_num",
+    "outfood_id",
+    "food_status",
+    "outlet_status",
+    "door_status",
+    "key_lock",
+    "clean_time",
+}
+
+ALL_METRICS = EXPECTED_METRICS | EXPECTED_PET_FEEDER_METRICS
+
 # Realistic, well-formed property values (SPEC §9) shared by the fixture and
 # the assertions so the tests read against the same named constants.
 TEMP_C = 23.5
@@ -467,10 +484,10 @@ class TestModelRegistry:
 
     @staticmethod
     def test_all_metric_names_is_sorted_union_of_mb3():
-        """``all_metric_names`` is the sorted union of the mb3 metrics."""
+        """``all_metric_names`` is the sorted union of all registered models."""
         names = all_metric_names()
-        assert set(names) == EXPECTED_METRICS
-        assert names == tuple(sorted(EXPECTED_METRICS))
+        assert set(names) == ALL_METRICS
+        assert names == tuple(sorted(ALL_METRICS))
 
     @staticmethod
     def test_model_spec_is_immutable():
@@ -623,3 +640,216 @@ class TestLookupValue:
             {"siid": 999, "piid": 8, "value": 11},
         ]
         assert device_module._lookup_value(raw, LOOKUP_SIID, LOOKUP_PIID) is None
+
+
+# --------------------------------------------------------------------------
+# Pet-feeder model (mmgg.feeder.inland) — SPEC §9 extension
+# --------------------------------------------------------------------------
+PET_FEEDER_MODEL = "mmgg.feeder.inland"
+
+# The exact number of verified pet-feeder properties.
+PET_FEEDER_MAP_LENGTH = 11
+
+# The exact verified (metric, siid, piid) surface of mmgg.feeder.inland.
+# HARDCODED here (NOT imported) so a wrong/omitted/extra entry in the
+# implementation's map is caught instead of being tautologically true.
+EXPECTED_PET_FEEDER_PROPERTY_MAP: tuple[tuple[str, int, int], ...] = (
+    ("fault", 2, 1),
+    ("pet_food_left_level", 2, 6),
+    ("indicator_light", 3, 1),
+    ("desiccant_left_time", 11, 2),
+    ("outfood_num", 4, 4),
+    ("outfood_id", 4, 5),
+    ("food_status", 4, 7),
+    ("outlet_status", 4, 8),
+    ("door_status", 4, 9),
+    ("key_lock", 6, 1),
+    ("clean_time", 8, 1),
+)
+
+# Properties the real device reports with an error code (2550 / -4004) and so
+# must NEVER be mapped or exposed.
+PET_FEEDER_EXCLUDED: set[tuple[str, int, int]] = {
+    ("led_control", 9, 1),
+    ("country_code", 9, 13),
+}
+
+# Realistic well-formed integer values (all pet-feeder values are integers).
+PET_FEEDER_FAULT = 0
+PET_FOOD_LEFT_LEVEL = 60
+INDICATOR_LIGHT = 1
+DESICCANT_LEFT_TIME = 120
+OUTFOOD_NUM = 3
+OUTFOOD_ID = 5
+FOOD_STATUS = 1
+OUTLET_STATUS = 1
+DOOR_STATUS = 0
+KEY_LOCK = 0
+CLEAN_TIME = 42
+
+
+def make_pet_feeder_values() -> list[dict]:
+    """Return a well-formed MIoT response aligned to the pet-feeder map."""
+    return [
+        {"siid": 2, "piid": 1, "value": PET_FEEDER_FAULT},  # fault
+        {"siid": 2, "piid": 6, "value": PET_FOOD_LEFT_LEVEL},  # pet_food_left_level
+        {"siid": 3, "piid": 1, "value": INDICATOR_LIGHT},  # indicator_light
+        {"siid": 11, "piid": 2, "value": DESICCANT_LEFT_TIME},  # desiccant_left_time
+        {"siid": 4, "piid": 4, "value": OUTFOOD_NUM},  # outfood_num
+        {"siid": 4, "piid": 5, "value": OUTFOOD_ID},  # outfood_id
+        {"siid": 4, "piid": 7, "value": FOOD_STATUS},  # food_status
+        {"siid": 4, "piid": 8, "value": OUTLET_STATUS},  # outlet_status
+        {"siid": 4, "piid": 9, "value": DOOR_STATUS},  # door_status
+        {"siid": 6, "piid": 1, "value": KEY_LOCK},  # key_lock
+        {"siid": 8, "piid": 1, "value": CLEAN_TIME},  # clean_time
+    ]
+
+
+class TestPetFeederRegistry:
+    """The pet-feeder model maps to its exact verified property set (SPEC §9)."""
+
+    @staticmethod
+    def test_get_model_spec_pet_feeder_returns_expected_map():
+        """``mmgg.feeder.inland`` resolves to exactly the 11 verified properties."""
+        spec = get_model_spec(PET_FEEDER_MODEL)
+        assert set(spec.property_map) == set(EXPECTED_PET_FEEDER_PROPERTY_MAP)
+
+    @staticmethod
+    def test_pet_feeder_map_has_exactly_eleven_entries():
+        """The pet-feeder map has exactly 11 entries (no more, no less)."""
+        spec = get_model_spec(PET_FEEDER_MODEL)
+        assert len(spec.property_map) == PET_FEEDER_MAP_LENGTH
+
+    @staticmethod
+    def test_pet_feeder_excludes_led_control_and_country_code():
+        """The broken led_control/country_code properties are NOT mapped."""
+        mapped = set(get_model_spec(PET_FEEDER_MODEL).property_map)
+        assert not mapped & PET_FEEDER_EXCLUDED
+
+    @staticmethod
+    def test_pet_feeder_map_has_no_duplicate_siid_piid():
+        """The pet-feeder map has no duplicate (siid, piid) pairs."""
+        keys = [(s, p) for _, s, p in get_model_spec(PET_FEEDER_MODEL).property_map]
+        assert len(keys) == len(set(keys))
+
+    @staticmethod
+    def test_pet_feeder_is_distinct_from_air_purifier():
+        """The pet-feeder model does not share the air-purifier map."""
+        assert get_model_spec(PET_FEEDER_MODEL).property_map != AIR_PURIFIER_PROPERTY_MAP
+
+
+class TestPetFeederReading:
+    """``DeviceReading`` carries the pet-feeder fields, int-coerced (SPEC §9)."""
+
+    @staticmethod
+    def test_reading_has_all_pet_feeder_fields():
+        """Every pet-feeder metric has a corresponding reading field."""
+        names = {f.name for f in fields(DeviceReading)}
+        for metric in EXPECTED_PET_FEEDER_METRICS:
+            assert metric in names, f"missing DeviceReading field {metric!r}"
+
+    @staticmethod
+    def test_reading_fields_are_int_typed():
+        """All pet-feeder reading fields are integer-typed (coerce_int path)."""
+        types = {f.name: f.type for f in fields(DeviceReading)}
+        for metric in EXPECTED_PET_FEEDER_METRICS:
+            assert types[metric] == "int | None", f"{metric} not int|None: {types[metric]}"
+
+
+class TestPetFeederReadHappyPath:
+    """``read`` parses a well-formed pet-feeder response (real parsing, T03)."""
+
+    @staticmethod
+    def test_read_returns_all_pet_feeder_fields(fake_airpurifier):
+        """A well-formed response populates every pet-feeder field."""
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model=PET_FEEDER_MODEL)
+        fake_airpurifier["instance"].set_values(make_pet_feeder_values())
+        reading = dev.read()
+        assert isinstance(reading, DeviceReading)
+        assert reading.fault == PET_FEEDER_FAULT
+        assert reading.pet_food_left_level == PET_FOOD_LEFT_LEVEL
+        assert reading.indicator_light == INDICATOR_LIGHT
+        assert reading.desiccant_left_time == DESICCANT_LEFT_TIME
+        assert reading.outfood_num == OUTFOOD_NUM
+        assert reading.outfood_id == OUTFOOD_ID
+        assert reading.food_status == FOOD_STATUS
+        assert reading.outlet_status == OUTLET_STATUS
+        assert reading.door_status == DOOR_STATUS
+        assert reading.key_lock == KEY_LOCK
+        assert reading.clean_time == CLEAN_TIME
+        # Every pet-feeder value must stay an int (kills any mutant that routes a
+        # pet-feeder metric through coerce_float).
+        for name in EXPECTED_PET_FEEDER_METRICS:
+            assert isinstance(getattr(reading, name), int)
+        # Air-purifier-only fields stay absent for a pet feeder.
+        assert reading.temperature_celsius is None
+
+    @staticmethod
+    def test_read_requests_exact_pet_feeder_props(fake_airpurifier):
+        """``get_properties`` receives exactly the pet-feeder (siid, piid) map."""
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model=PET_FEEDER_MODEL)
+        fake_airpurifier["instance"].set_values(make_pet_feeder_values())
+        dev.read()
+        requested = {(p["siid"], p["piid"]) for p in fake_airpurifier["instance"].last_props}
+        expected = {(s, p) for _, s, p in EXPECTED_PET_FEEDER_PROPERTY_MAP}
+        assert requested == expected
+
+    @staticmethod
+    def test_read_does_not_request_excluded_properties(fake_airpurifier):
+        """The broken led_control/country_code properties are never requested."""
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model=PET_FEEDER_MODEL)
+        fake_airpurifier["instance"].set_values(make_pet_feeder_values())
+        dev.read()
+        requested = {p["siid"] for p in fake_airpurifier["instance"].last_props}
+        excluded_siids = {s for _, s, _ in PET_FEEDER_EXCLUDED}
+        assert not requested & excluded_siids
+
+    @staticmethod
+    def test_air_purifier_reading_has_pet_feeder_fields_none(fake_airpurifier):
+        """An air-purifier reading leaves pet-feeder fields None (no contamination)."""
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32)  # default mb3
+        fake_airpurifier["instance"].set_values(
+            [{"siid": 3, "piid": 8, "value": 23.5}]  # temperature only
+        )
+        reading = dev.read()
+        assert reading.pet_food_left_level is None
+        assert reading.indicator_light is None
+        assert reading.clean_time is None
+
+
+class TestPetFeederHostileParsing:
+    """Hostile pet-feeder values become ``None``, never crash (S17/S25)."""
+
+    @pytest.mark.parametrize(
+        "evil",
+        [
+            "__import__('os').system('true')",
+            "eval('1+1')",
+            "None",
+            "",
+            "3; DROP TABLE",
+            object(),
+            True,  # bool -> coerce_int None
+            1.5,  # non-integer float -> coerce_int None (NOT float coercion)
+        ],
+    )
+    @staticmethod
+    def test_evil_pet_feeder_values_become_none(fake_airpurifier, evil):
+        """Evil values yield None without crashing (S17/S25)."""
+        vals = make_pet_feeder_values()
+        vals[1] = {"siid": 2, "piid": 6, "value": evil}  # pet_food_left_level
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model=PET_FEEDER_MODEL)
+        fake_airpurifier["instance"].set_values(vals)
+        reading = dev.read()
+        assert reading.pet_food_left_level is None
+        # Other pet-feeder fields remain intact.
+        assert reading.indicator_light == INDICATOR_LIGHT
+
+    @staticmethod
+    def test_fractional_string_is_none(fake_airpurifier):
+        """A fractional numeric string is rejected (int coercion, not float)."""
+        vals = make_pet_feeder_values()
+        vals[2] = {"siid": 3, "piid": 1, "value": "3.7"}  # indicator_light
+        dev = MiDevice(ip="1.2.3.4", token="c" * 32, model=PET_FEEDER_MODEL)
+        fake_airpurifier["instance"].set_values(vals)
+        assert dev.read().indicator_light is None

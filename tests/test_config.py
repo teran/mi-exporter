@@ -306,6 +306,18 @@ class TestDeviceSpecValidation:
         )
         assert cfg.devices[0].model == "chihuahua.petfeeder.v1"
 
+    @staticmethod
+    def test_pet_feeder_model_accepted_in_config():
+        """The pet-feeder model string is accepted (model is not fail-fast)."""
+        cfg = load_config(
+            base_env(
+                XIAOMI_DEVICES=devices_json(
+                    {"ip": VALID_IP, "token": VALID_TOKEN, "model": "mmgg.feeder.inland"}
+                )
+            )
+        )
+        assert cfg.devices[0].model == "mmgg.feeder.inland"
+
 
 # --------------------------------------------------------------------------
 # Legacy fallback + both-set error
